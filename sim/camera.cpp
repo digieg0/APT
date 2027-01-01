@@ -644,8 +644,8 @@ namespace ap::sim {
         camera.lastZoom = zoom;
         camera.lastSideways = sideways;
         camera.lastLeft = left;
-        camera.dpx = (camera.px - camera.lx) * 240.f;
-        camera.dpy = (camera.py - camera.ly) * 240.f;
+        camera.dpx = (camera.px - camera.lx) * static_cast<float>(g.world ? g.world->tickRate : kDefaultTickRate);
+        camera.dpy = (camera.py - camera.ly) * static_cast<float>(g.world ? g.world->tickRate : kDefaultTickRate);
         camera.lx = camera.px;
         camera.ly = camera.py;
         camera.centerY = (viewHeight * 0.5f + camPos[1]) - g.cameraOffsetY;

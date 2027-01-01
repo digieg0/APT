@@ -2,6 +2,7 @@
 // (GJBaseGameLayer::processAreaActions).
 
 #include "triggers_internal.hpp"
+#include <bit>
 
 namespace ap::sim {
     std::atomic<long> g_areaMemoStat[5];
@@ -1575,7 +1576,7 @@ namespace ap::sim {
                     info->disjoint = true;
                     for (size_t i = 0; i < wordCount; ++i) {
                         for (uint64_t bits = sharedBits[i]; bits; bits &= bits - 1) {
-                            int const idx = static_cast<int>(i * 64 + static_cast<size_t>(__builtin_ctzll(bits)));
+                            int const idx = static_cast<int>(i * 64 + static_cast<size_t>(std::countr_zero(bits)));
                             for (short group : w->objs[static_cast<size_t>(idx)].groups) {
                                 if (group >= 0) info->sGroups.push_back(group);
                             }
@@ -1627,7 +1628,7 @@ namespace ap::sim {
                     }
                     for (size_t i = 0; i < wordCount; ++i) {
                         for (uint64_t bits = ownBits[i]; bits; bits &= bits - 1)
-                            info->oObjs.push_back(static_cast<int>(i * 64 + static_cast<size_t>(__builtin_ctzll(bits))));
+                            info->oObjs.push_back(static_cast<int>(i * 64 + static_cast<size_t>(std::countr_zero(bits))));
                     }
                     for (int k = 0; k < 3; ++k) {
                         for (size_t i = 0; i < H->areas[k].size(); ++i) {
@@ -1656,7 +1657,7 @@ namespace ap::sim {
                     for (size_t i = 0; i < wordCount; ++i) {
                         for (uint64_t bits = sharedBits[i]; bits; bits &= bits - 1) {
                             info->sObjs.push_back(
-                                    static_cast<int>(i * 64 + static_cast<size_t>(__builtin_ctzll(bits))));
+                                    static_cast<int>(i * 64 + static_cast<size_t>(std::countr_zero(bits))));
                         }
                     }
                     for (int k = 0; k < 3; ++k) {
@@ -1687,7 +1688,7 @@ namespace ap::sim {
                     if (playerSet) {
                         for (size_t i = 0; i < wordCount && !info->ownPO; ++i) {
                             for (uint64_t bits = ownBits[i]; bits; bits &= bits - 1) {
-                                int const idx = static_cast<int>(i * 64 + static_cast<size_t>(__builtin_ctzll(bits)));
+                                int const idx = static_cast<int>(i * 64 + static_cast<size_t>(std::countr_zero(bits)));
                                 if (bitOf(playerSet->objBits, idx)) {
                                     info->ownPO = true;
                                     break;

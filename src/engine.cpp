@@ -1,6 +1,7 @@
 // Engine that plays the real game step by step: single steps, level snapshots and restores, macro playback, rng and start-state alignment with the simulator.
 
 #include "engine.hpp"
+#include "wave_input.hpp"
 #include "offsets.hpp"
 #include "../sim/gd.hpp"
 #include "log.hpp"
@@ -176,7 +177,7 @@ namespace ap {
         pl->m_resumeTimer = 0;
         float timeWarp = pl->m_gameState.m_timeWarp;
         if (!(timeWarp > 0.f) || timeWarp > 1.f) timeWarp = 1.f;
-        float const dt = timeWarp / 240.f;
+        float const dt = timeWarp / Settings::get().tickRate;
 
         int const before = m_stepCounter;
         m_inStep = true;
@@ -207,11 +208,19 @@ namespace ap {
         resyncScript();
     }
 
+    static void applyToggle(uint8_t& buttons, Toggle const& event) {
+        int const mask = event.p2 ? 2 : 1;
+        if (event.down) buttons |= mask;
+        else buttons &= ~mask;
+    }
+
     // moves the script position to the current tick
     void Engine::resyncScript() {
         m_scriptIdx = 0;
+        m_scriptHeld = 0;
         if (!m_script) return;
-        while (m_scriptIdx < m_script->size() && (*m_script)[m_scriptIdx].step < m_curStep) ++m_scriptIdx;
+        while (m_scriptIdx < m_script->size() && (*m_script)[m_scriptIdx].step < m_curStep)
+            applyToggle(m_scriptHeld, (*m_script)[m_scriptIdx++]);
     }
 
     // snapshot of the current game state
@@ -444,14 +453,19 @@ namespace ap {
         if (!m_script) return;
         layer->m_queuedButtons.clear();
         auto const& script = *m_script;
-        while (m_scriptIdx < script.size() && script[m_scriptIdx].step < m_curStep) ++m_scriptIdx;
+        while (m_scriptIdx < script.size() && script[m_scriptIdx].step < m_curStep)
+            applyToggle(m_scriptHeld, script[m_scriptIdx++]);
+        uint8_t edges = 0;
+        bool const flip = m_layer->m_levelSettings && m_layer->m_levelSettings->m_twoPlayerMode &&
+                          GameManager::sharedState()->getGameVariable("0010");
+        auto send = [&](bool down, bool p2) { layer->queueButton(1, down, p2 != flip, 0.0); };
         while (m_scriptIdx < script.size() && script[m_scriptIdx].step == m_curStep) {
-            bool flip = false;
-            if (auto* pl = PlayLayer::get(); pl && pl->m_levelSettings && pl->m_levelSettings->m_twoPlayerMode)
-                flip = GameManager::sharedState()->getGameVariable("0010");
-            layer->queueButton(1, script[m_scriptIdx].down, script[m_scriptIdx].p2 != flip, 0.0);
-            ++m_scriptIdx;
+            auto const& event = script[m_scriptIdx++];
+            edges |= event.p2 ? 2 : 1;
+            applyToggle(m_scriptHeld, event);
+            send(event.down, event.p2);
         }
+        if (m_playing) reconcileWaveButtons(m_layer, m_scriptHeld, edges, send);
     }
 
     // finishes a restore once the game loaded the checkpoint

@@ -26,9 +26,6 @@
 #include <functional>
 
 namespace ap::sim::search_impl {
-    // 4 seconds of play at the game's 240 steps per second: how far back a restart or a revisit kill still counts as recent
-    constexpr int kFourSeconds = 4 * 240;
-
     struct Key {
         int32_t x;
         int32_t y;
@@ -942,6 +939,8 @@ namespace ap::sim::search_impl {
 
     struct Node {
         Game* g = nullptr;
+        float waveError = std::numeric_limits<float>::infinity();
+        int flightApproach = 0;
         uint8_t owner = 0;
         int parent = -1;
         uint8_t action = 0;
@@ -963,6 +962,16 @@ namespace ap::sim::search_impl {
         uint8_t backN = 0;
         int backTick0 = 0;
         int lastPress = -1000000;
+        int lastPress2 = -1000000;
+        // Expirations of the last N presses, oldest first. Zero means unused.
+        struct PressWindow {
+            std::array<int, 60> until{};
+            void push(int expires, int limit) {
+                std::move(until.begin() + 1, until.begin() + limit, until.begin());
+                until[limit - 1] = expires;
+            }
+        };
+        PressWindow presses[2];
         int lastRelease = -1000000;
         bool ringSincePress = false;
         Key key{};
@@ -1233,7 +1242,9 @@ namespace ap::sim::search_impl {
     // returns true if a is better than b (debt, cost, fragility, then a stable tie break)
     inline bool nodeLess(Node const& a, Node const& b) {
         if (g_debtFirst && a.debt != b.debt) return a.debt < b.debt;
-        if (a.cost != b.cost) return a.cost < b.cost;
+        if (a.waveError != b.waveError) return a.waveError < b.waveError;
+        if (a.cost + a.flightApproach != b.cost + b.flightApproach)
+            return a.cost + a.flightApproach < b.cost + b.flightApproach;
         if (a.frag != b.frag) return a.frag < b.frag;
         if (a.lastPress != b.lastPress) return a.lastPress < b.lastPress;
         if (a.key.x != b.key.x) return a.key.x < b.key.x;
@@ -1543,6 +1554,8 @@ namespace ap::sim::search_impl {
         SearchOptions const& opt;
         std::atomic<bool> const* cancel;
         std::function<void(int, int)> const& progress;
+        int const rate = start.world ? start.world->tickRate : kDefaultTickRate;
+        int const kFourSeconds = 4 * rate;
         SearchResult finalResult;
 
         std::chrono::steady_clock::time_point startTime;
@@ -1550,6 +1563,14 @@ namespace ap::sim::search_impl {
         int endTick;
         Cues cues;
         std::vector<float> dynSpeedX;
+        struct WaveRun {
+            std::vector<float> gates;
+            float center;
+            bool firstLow;
+        };
+        std::vector<WaveRun> waveRuns;
+        void findWaveRuns(World const& world);
+        float waveError(Game const& game, Player const& p) const;
         Tracker track;
         uint64_t tieSalt;
         struct CountTarget {
@@ -1705,10 +1726,10 @@ namespace ap::sim::search_impl {
         int deadLearns;
         static constexpr int kMaxDeadLearns = 32;
         static constexpr int kDeadPortalKiller = -17;
-        static constexpr int kStallTicks = 24000;
+        int const kStallTicks = 100 * rate;
         static constexpr int kStallKiller = -19;
-        static constexpr int kStallKeep = 2400;
-        static constexpr int kCutsceneTicks = 240;
+        int const kStallKeep = 10 * rate;
+        int const kCutsceneTicks = rate;
         static constexpr int kChoiceFresh = 600;
         struct DeadChoice {
             int group = 0;
@@ -1813,7 +1834,7 @@ namespace ap::sim::search_impl {
         void restartFromSoft(Soft const& softPoint);
         int tick;
         void capFar(int restartTick);
-        static constexpr int kFixedAhead = 240;
+        int const kFixedAhead = rate;
         static constexpr int kFreeOutKill = 120;
         int retractUnplayed(int keep, int played);
         std::vector<uint8_t> tailTo(int idx);
@@ -1855,6 +1876,8 @@ namespace ap::sim::search_impl {
             float v;
             float vy;
             uint32_t mode;
+            float v2 = 0;
+            float vy2 = 0;
         };
         std::vector<DivF> divF;
         std::vector<int32_t> convA;
@@ -1866,6 +1889,14 @@ namespace ap::sim::search_impl {
         bool anyCompleted;
         size_t nLive;
         float layerQY;
+        struct FlightGap {
+            float left = 0, right = 0, center = 0;
+            float halfWidth = 0;
+            bool active = false;
+        };
+        FlightGap flightGap[2];
+        static FlightGap findFlightGap(Game& game, Player const& player);
+        int flightPenalty(Game const& game) const;
         float layerQV;
         bool fineNow;
         bool lineageBoundary;
@@ -1926,7 +1957,7 @@ namespace ap::sim::search_impl {
             RingList const& prevRings1;
             RingList& prevRings2;
             bool const& nRing;
-            uint8_t (&acts)[4];
+            uint8_t (&acts)[16];
             int& nActs;
             bool const& segMode;
             int const& minSeg;

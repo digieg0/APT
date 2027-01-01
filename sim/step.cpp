@@ -810,7 +810,7 @@ namespace ap::sim {
         g.p1.lastX = homeLastX;
         g.p1.lastY = homeLastY;
         playerMoved(g.p1);
-        g.commandIndex = static_cast<unsigned>(static_cast<int>((tEnd + tEnd) / 0.004166667f + 0.5f));  // GD: loadUpToPosition
+        g.commandIndex = static_cast<unsigned>(static_cast<int>((tEnd + tEnd) / (1.f / g.world->tickRate) + 0.5f));  // GD: loadUpToPosition
         if (g.trig.on && 0.f < g.trig.queuedTimeWarp) {
             float warp = g.trig.queuedTimeWarp;
             if (2.f <= warp) warp = 2.f;
@@ -1123,12 +1123,13 @@ namespace ap::sim {
         }
     }
 
-    // one 1/240 tick: timeline camera keys, physics step, then dropping old object states
+    // One physics tick: timeline camera keys, physics step, then dropping old object states.
     void stepTickImpl(Game& g, uint8_t buttonDown) {
         g.tlTick = g.tick;
         Timeline const* timeline = g.world ? g.world->timeline : nullptr;
+        float const physicsStep = g.world ? g.world->physicsStep() : 0.25f;
         if (timeline && !timeline->xTicks.empty() && !g.trig.on) {
-            float const dt = 0.25f * (g.timeWarp < 1.f ? g.timeWarp : 1.f);
+            float const dt = physicsStep * (g.timeWarp < 1.f ? g.timeWarp : 1.f);
             float const xNext =
                     g.p1.x + static_cast<float>(static_cast<double>(g.p1.playerSpeed) * g.p1.speedMultiplier *
                                                 static_cast<double>(dt) * (g.p1.isGoingLeft ? -1.0 : 1.0));
@@ -1142,7 +1143,7 @@ namespace ap::sim {
             g.cameraOffsetY = g.camKey->offsetY;
         }
         float const warpBefore = g.timeWarp;
-        stepTickDt(g, buttonDown, 0.25f * (g.timeWarp < 1.f ? g.timeWarp : 1.f), false);
+        stepTickDt(g, buttonDown, physicsStep * (g.timeWarp < 1.f ? g.timeWarp : 1.f), false);
         if (g.world && g.world->canPruneBehind && (g.tick & 63) == 0 && g.objState.size() > 48 && !g.p1.isGoingLeft &&
             !g.p1.isSideways && !(g.isDualMode && g.p2.isGoingLeft)) {
             World const& w = *g.world;
@@ -1163,7 +1164,7 @@ namespace ap::sim {
                     timeline->camAt(timeline->xTicks.empty() ? g.tick : timeline->tickForX(g.p1.x, g.tick));
             if (nextKey && nextKey->timeWarp != warpBefore) {
                 double const ratio = static_cast<double>(std::min(nextKey->timeWarp, 1.f)) / static_cast<double>(std::min(warpBefore, 1.f));
-                g.levelTime += (0.25 * static_cast<double>(std::min(warpBefore, 1.f)) / 60.0) * (ratio - 1.0);
+                g.levelTime += (static_cast<double>(physicsStep) * static_cast<double>(std::min(warpBefore, 1.f)) / 60.0) * (ratio - 1.0);
                 g.p1.totalTime = g.levelTime;
                 g.p2.totalTime = g.levelTime;
             }
@@ -1210,16 +1211,13 @@ namespace ap::sim {
         trigAfCommands(g, betweenSteps);
         if (!g.playerDied) {
             bool const modInputs = g.world && (g.world->modPlays || g.world->frameCadence > 1);
-            if (modInputs ? (buttonDown != g.p1Btn) : (buttonDown != g.p1.holdingJump))
-                handleButton(g, buttonDown, 1, true);
+            uint8_t const previous = ((modInputs ? g.p1Btn : g.p1.holdingJump) ? 1 : 0) | (g.p2Btn ? 2 : 0);
+            emitButtons(previous, g.twoPlayerMode ? buttons : buttons & 5, [&](bool down, bool p2) {
+                if (p2 && !g.twoPlayerMode) return;
+                if (p2) g.p2Btn = down;
+                handleButton(g, down, 1, !p2);
+            });
             g.p1Btn = buttonDown;
-            if (g.twoPlayerMode) {
-                bool const button2 = (buttons & 2) != 0;
-                if (button2 != g.p2Btn) {
-                    g.p2Btn = button2;
-                    handleButton(g, button2, 1, false);
-                }
-            }
         }
         resetTouchedRingsForTick(g.p1);
         if (g.isDualMode) resetTouchedRingsForTick(g.p2);
@@ -1286,7 +1284,8 @@ namespace ap::sim {
                             items.end());
             }
         }
-        if (g.cam.on && !g.playerDied && (!betweenSteps || (g.halfTicks & 1) == 1)) cameraUpdate(g, 0.25f);
+        if (g.cam.on && !g.playerDied && (!betweenSteps || (g.halfTicks & 1) == 1))
+            cameraUpdate(g, g.world ? g.world->physicsStep() : 0.25f);
         if (!g.died && g.world && g.p1.x >= g.world->length - 300.f / (g.cameraZoom > 0.f ? g.cameraZoom : 1.f))
             g.completed = true;
         if (g.spikeOn && g.spikeVerified && std::fabs(g.p1.x - g.spikeX) > 200.f &&

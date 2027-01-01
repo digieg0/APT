@@ -10,6 +10,7 @@
 #include "../sim/recording.hpp"
 #include "../sim/search.hpp"
 #include "../sim/robust.hpp"
+#include "../src/wave_input.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -29,6 +30,13 @@
 using namespace ap::sim;
 
 namespace {
+    // Preserve held buttons and same-tick taps in a single character.
+    int inputDigit(char ch) {
+        if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+        if (ch < '0' || ch > '9') return -1;
+        return ch - '0';
+    }
+
     // reads a comma separated list of integers from an environment variable
     std::vector<int> intListEnv(char const* name) {
         std::vector<int> out;
@@ -82,7 +90,7 @@ namespace {
             w.frameCadence = legacyCadence;
             return;
         }
-        w.useModFrames(kModCadence);
+        w.useModFrames(w.tickRate == kDefaultTickRate ? kModCadence : 1);
     }
 
     // copies a recorded row into the player, full = almost every field, otherwise only position/speed/button/time
@@ -422,7 +430,7 @@ namespace {
             if (o.cls == 1 && (o.id >= 1900 || unsupportedReason(o))) ++countById[o.id];
         std::printf("triggers (id >= 1900 or not supported) :");
         for (auto const& [id, n] : countById)
-            std::printf(" %d×%d%s", id, n, [&] {
+            std::printf(" %dГ—%d%s", id, n, [&] {
                 for (auto const& o : w.objs)
                     if (o.id == id && o.cls == 1) return unsupportedReason(o) ? "!" : "";
                 return "";
@@ -578,8 +586,8 @@ namespace {
             std::printf("recording made while the mod was playing%s\n",
                         rec.modPlays == 2 ? " (one step per game update)" : "");
         if (modFrames == 1) {
-            w.useModFrames(kModCadence);
-            std::printf("frames : the mod's (every step is a frame, first frame of %d steps)\n", kModCadence);
+            w.useModFrames(w.tickRate == kDefaultTickRate ? kModCadence : 1);
+            std::printf("frames : the mod's (every step is a frame, first frame of %d steps)\n", w.frameCadence);
         } else {
             applyFrames(rec, w);
         }
@@ -788,8 +796,8 @@ namespace {
             if (splits > 0) {
                 stepTick(g, curHeld);
                 for (int sidx = 0; sidx < splits; ++sidx) {
-                    stepTickDt(g, curHeld, 0.125f, true);
-                    stepTickDt(g, (sidx == splits - 1) ? button : curHeld, 0.125f, true);
+                    stepTickDt(g, curHeld, w.physicsStep() * .5f, true);
+                    stepTickDt(g, (sidx == splits - 1) ? button : curHeld, w.physicsStep() * .5f, true);
                 }
                 ++splitSteps;
             } else {
@@ -1006,6 +1014,55 @@ namespace {
     // true when a and b differ by less than tolerance
     bool near(double a, double b, double tolerance = 1e-3) { return std::fabs(a - b) < tolerance; }
 
+    // Check the simulator clock at the normal rate and at high TPS. This does
+    // not establish equivalence with the game or exercise complex triggers.
+    int cmdTickRates() {
+        Checks check;
+        for (int rate : {240, 6000, 50000}) {
+            World w;
+            w.tickRate = rate;
+            w.length = 100000.f;
+            w.maxGameplayY = 2400.f;
+            w.startY = 105.f;
+            w.build();
+            Game g;
+            setupGame(g, w);
+            double const startTime = g.levelTime;
+            for (int i = 0; i < rate; ++i) stepTick(g, 0);
+            std::printf("  %d TPS: ticks=%d elapsed=%.9f x=%.3f\n", rate, g.tick, g.levelTime - startTime, g.p1.x);
+            check(g.tick == rate, "one simulation tick per step");
+            check(near(g.levelTime - startTime, 1.0, 1e-4), "one second of simulation time");
+            check(!g.died && near(g.p1.x, 311.58, .25), "one second of horizontal movement");
+            stepTick(g, 1);
+            check(g.p1.yVelocity > 0 && g.p1Btn, "jump on a single physics tick");
+            stepTick(g, 0);
+            check(!g.p1Btn, "release on the next tick");
+            g.timeWarp = .5f;
+            double const before = g.levelTime;
+            stepTick(g, 0);
+            check(near((g.levelTime - before) * rate, .5, 1e-5), "time warp scales the step");
+
+            World shortLevel;
+            shortLevel.tickRate = rate;
+            shortLevel.length = 302.f;
+            shortLevel.startY = 105.f;
+            shortLevel.maxGameplayY = 2400.f;
+            shortLevel.build();
+            Game replay;
+            setupGame(replay, shortLevel);
+            SearchOptions options;
+            options.setTickRate(rate);
+            options.threads = 1;
+            options.beamWidth = 4;
+            options.horizonTicks = rate / 10;
+            auto result = searchPath(replay, options);
+            for (auto buttons : result.inputs) stepTick(replay, buttons);
+            check(result.success && replay.completed && !replay.died && replay.tick == result.endTick,
+                  "search and replay finish on the same tick");
+        }
+        return check.failures;
+    }
+
     // "apsim synth": self test on a small handmade level (jump, block, spike, wall), plus the speed of the
     // simulator when measureSpeed; returns the number of failed checks
     int cmdSynth(bool measureSpeed) {
@@ -1103,7 +1160,7 @@ namespace {
         if (argc < 3) {
             std::fprintf(stderr,
                          "usage: apsim solve <level.objects.jsonl> [--rec recording.jsonl] [--threads N] [--beam N] "
-                         "[--maxbeam N] [--gap N] [--time S] [--out macro.txt]\n");
+                         "[--maxbeam N] [--gap N] [--cps N] [--time S] [--out macro.txt]\n");
             return 2;
         }
         World w;
@@ -1130,6 +1187,8 @@ namespace {
         }
 
         SearchOptions opt;
+        opt.setTickRate(w.tickRate);
+        opt.minPressGap = w.tickRate / 30;
         opt.maxBeamWidth = 0;
         char const* outPath = nullptr;
         char const* recPath = nullptr;
@@ -1195,6 +1254,8 @@ namespace {
                 opt.maxBeamWidth = std::atoi(argv[++i]);
             else if (!std::strcmp(argv[i], "--gap") && i + 1 < argc)
                 opt.minPressGap = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--cps") && i + 1 < argc)
+                opt.maxCpsPerPlayer = std::clamp(std::atoi(argv[++i]), 1, 60);
             else if (!std::strcmp(argv[i], "--maxsoft") && i + 1 < argc)
                 opt.maxSoft = std::atoi(argv[++i]);
             else if (!std::strcmp(argv[i], "--qy") && i + 1 < argc)
@@ -1275,8 +1336,8 @@ namespace {
                 if (splits > 0) {
                     stepTick(g, fromRecording.rows[i].pressed());
                     for (int k = 0; k < splits; ++k) {
-                        stepTickDt(g, fromRecording.rows[i].pressed(), 0.125f, true);
-                        stepTickDt(g, (k == splits - 1) ? button : fromRecording.rows[i].pressed(), 0.125f, true);
+                        stepTickDt(g, fromRecording.rows[i].pressed(), w.physicsStep() * .5f, true);
+                        stepTickDt(g, (k == splits - 1) ? button : fromRecording.rows[i].pressed(), w.physicsStep() * .5f, true);
                     }
                 } else {
                     stepTick(g, button);
@@ -1306,7 +1367,7 @@ namespace {
             if (FILE* fp = std::fopen(benchMac, "r")) {
                 int ch;
                 while ((ch = std::fgetc(fp)) != EOF)
-                    if (ch >= '0' && ch <= '3') mac.push_back(static_cast<uint8_t>(ch - '0'));
+                    if (inputDigit(ch) >= 0) mac.push_back(static_cast<uint8_t>(inputDigit(ch)));
                 std::fclose(fp);
             }
             int const reps =
@@ -1352,16 +1413,17 @@ namespace {
             std::string line;
             std::getline(macroFile, line);
             for (int i = 0; i < prefixTicks && i < static_cast<int>(line.size()) && !g.died; ++i) {
-                uint8_t const buttons = static_cast<uint8_t>(line[static_cast<size_t>(i)] - '0');
+                uint8_t const buttons = static_cast<uint8_t>(std::max(0, inputDigit(line[static_cast<size_t>(i)])));
                 prefix.push_back(buttons);
                 stepTick(g, buttons);
                 opt.priorPath.push_back({g.p1.x, g.p1.y, static_cast<float>(g.tick)});
             }
+            opt.priorInputs = prefix;
             std::printf("start : tick %d of the macro (x=%.1f y=%.1f mode %c, dead=%d)\n", g.tick, g.p1.x, g.p1.y,
                         modeChar(g.p1), g.died);
         }
-        std::printf("level %s : %zu objects, length %.1f (about %d ticks), start (%.1f, %.1f)\n", w.levelName.c_str(),
-                    w.objs.size(), w.length, static_cast<int>((w.length - 300.f) / 1.29825f), g.p1.x, g.p1.y);
+        std::printf("level %s : %zu objects, length %.1f (about %d ticks at %d TPS), start (%.1f, %.1f)\n", w.levelName.c_str(),
+                    w.objs.size(), w.length, static_cast<int>((w.length - 300.f) * w.tickRate / 311.58), w.tickRate, g.p1.x, g.p1.y);
 
         std::atomic<int> played{0};
         std::atomic<int> playedAbs{0};
@@ -1384,7 +1446,7 @@ namespace {
         auto markLost = [&](int at) {
             if (std::getenv("APSIM_LOSTPLAN")) {
                 std::ofstream lostFile(std::string(std::getenv("APSIM_LOSTPLAN")) + std::to_string(lostAttempts) + ".mac");
-                for (uint8_t b : livePlan) lostFile << static_cast<char>('0' + (b & 3));
+                for (uint8_t b : livePlan) lostFile << "0123456789ABCDEF"[b & 15];
                 lostFile << "\n";
             }
             lostAt = at;
@@ -1448,7 +1510,7 @@ namespace {
                     }
                     constexpr double kStartWaitSec = 30.0;
                     if (played.load() == 0 && std::chrono::duration<double>(now - liveT0).count() < kStartWaitSec &&
-                        g_liveSearchTick.load() - liveBase < kStartLead)
+                        g_liveSearchTick.load() - liveBase < 10 * w.tickRate)
                         continue;
                     {
                         constexpr double kLostWaitSec = 120.0;
@@ -1520,7 +1582,7 @@ namespace {
                                 std::sscanf(env, "%lf,%lf", &slowSecs, &slowRate);
                         }
                         double const elapsed = std::chrono::duration<double>(now - liveT0).count();
-                        tickAcc += dt * 240.0 * (elapsed < slowSecs ? slowRate : liveRate);
+                        tickAcc += dt * w.tickRate * (elapsed < slowSecs ? slowRate : liveRate);
                     }
                     int const steps = static_cast<int>(tickAcc);
                     tickAcc -= steps;
@@ -1566,7 +1628,7 @@ namespace {
             SearchOptions menuOpt = opt;
             menuOpt.menuGoal = true;
             menuOpt.persistChangeCost = 0;
-            menuOpt.horizonTicks = 4800;
+            menuOpt.horizonTicks = 20 * w.tickRate;
             menuOpt.timeLimit = 30.0;
             SearchResult menuResult = searchPath(g, menuOpt);
             std::printf("settings attempt : %s ; %zu ticks, %d presses, %.1f s ; persistent items after :",
@@ -1577,7 +1639,7 @@ namespace {
             if (menuResult.menuDone) {
                 if (outPath) {
                     std::ofstream menuFile(std::string(outPath) + ".settings.txt");
-                    for (uint8_t b : menuResult.inputs) menuFile << static_cast<char>('0' + (b & 3));
+                    for (uint8_t b : menuResult.inputs) menuFile << "0123456789ABCDEF"[b & 15];
                     menuFile << "\n";
                 }
                 w.persistentItems = menuResult.persistAfter;
@@ -1763,7 +1825,7 @@ namespace {
         }
         if (outPath) {
             std::ofstream file(outPath);
-            for (size_t i = 0; i < r.inputs.size(); ++i) file << static_cast<char>('0' + (r.inputs[i] & 3));
+            for (size_t i = 0; i < r.inputs.size(); ++i) file << "0123456789ABCDEF"[r.inputs[i] & 15];
             file << "\n";
         }
         return r.success ? 0 : 1;
@@ -1785,6 +1847,45 @@ namespace {
             std::printf("  [%s] %s\n", ok ? "ok" : "FAILED", what);
             if (!ok) ++failures;
         };
+
+        {
+            World w;
+            w.levelName = "swift";
+            w.length = 1100;
+            w.maxGameplayY = 2400;
+            w.startY = 105;
+            Obj orb = makeEffect(1, 1594, CustomRing, 300, 105, 40, 40);
+            orb.multiActivate = true;
+            orb.claimTouch = true;
+            w.objs.push_back(orb);
+            for (int i = 0; i < 3; ++i)
+                w.objs.push_back(makeBlock(2 + i, 340.f + 30 * i, 105, Hazard, 6, 12));
+            w.build();
+            Game start;
+            setupGame(start, w);
+            while (!start.died && start.p1.x < 300) stepTick(start, 0);
+            check(start.p1.touchingRings.contains(1), "swift : start on the orb");
+            Game single = start;
+            stepTick(single, 1);
+            check(single.p1.isOnGround && single.p1.ringRelatedSet.contains(1), "swift : first press consumed");
+            Game repeated = start;
+            stepTick(repeated, 4);
+            stepTick(repeated, 1);
+            check(repeated.p1.isOnGround && repeated.p1.ringRelatedSet.contains(1),
+                  "swift : multi activate consumes another press next tick");
+            Game swift = start;
+            stepTick(swift, 5);
+            check(swift.p1Btn && swift.p1.holdingJump && swift.p1.yVelocity > 0 &&
+                  swift.p1.ringRelatedSet.contains(1), "swift : orb and jump in one tick");
+            SearchOptions opt;
+            opt.threads = 1;
+            auto path = searchPath(start, opt);
+            Game replay = start;
+            for (auto act : path.inputs) stepTick(replay, act);
+            check(path.success && !replay.died && replay.completed && path.presses == 2 &&
+                  std::find(path.inputs.begin(), path.inputs.end(), 5) != path.inputs.end(),
+                  "swift : search and replay over three spikes");
+        }
 
         {
             World w;
@@ -1814,7 +1915,7 @@ namespace {
             for (int i = 0; i < 40; ++i) stepTick(g, true);
             float const dx = g.p1.x - x0;
             float const dy = g.p1.y - y0;
-            std::printf("    dash 45° : dx=%.3f dy=%.3f yv=%.3f angle=%.1f\n", dx, dy, g.p1.yVelocity, g.p1.dashAngle);
+            std::printf("    dash 45В° : dx=%.3f dy=%.3f yv=%.3f angle=%.1f\n", dx, dy, g.p1.yVelocity, g.p1.dashAngle);
             check(std::fabs(dx - dy) < 0.01f && dx > 10.f, "dash : 45 degree path (dy = dx)");
             check(g.p1.yVelocity == 0.0, "dash : no vertical speed during the dash");
             stepTick(g, false);
@@ -1884,6 +1985,125 @@ namespace {
         }
 
         {
+            struct Avatar {
+                bool m_isDart = true, m_controlsDisabled = false;
+                std::map<int, bool> m_holdingButtons;
+            } a, b;
+            struct Level { bool m_twoPlayerMode = true; } level;
+            struct Layer {
+                Level* m_levelSettings;
+                Avatar* m_player1;
+                Avatar* m_player2;
+                struct { bool m_isDualMode = true; } m_gameState{};
+            } layer{&level, &a, &b};
+            bool ok = true;
+            for (int held = 0; held < 4; ++held)
+                for (int desired = 0; desired < 4; ++desired)
+                    for (int edges = 0; edges < 4; ++edges) {
+                        a.m_holdingButtons[1] = held & 1;
+                        b.m_holdingButtons[1] = held & 2;
+                        int sent = 0;
+                        ap::reconcileWaveButtons(&layer, desired, edges, [&](bool down, bool p2) {
+                            int const bit = p2 ? 2 : 1;
+                            ok &= !(sent & bit) && down == bool(desired & bit);
+                            sent |= bit;
+                        });
+                        ok &= sent == ((held ^ desired) & ~edges);
+                    }
+            check(ok, "wave input : recover lost holds and releases independently without duplicating edges");
+            layer.m_gameState.m_isDualMode = false;
+            a.m_controlsDisabled = true;
+            ap::reconcileWaveButtons(&layer, 0, 0, [&](bool, bool) { ok = false; });
+            check(ok, "wave input : ignore inactive P2 and disabled P1");
+        }
+
+        for (int rate : {240, 1200}) {
+            World w;
+            w.levelName = "dual wave slalom";
+            w.tickRate = rate;
+            w.twoPlayer = w.startDual = w.startMini = true;
+            w.startMode = w.startSpeed = 4;
+            w.startY = 117;
+            w.maxGameplayY = 2400;
+            w.length = 690;
+            int uid = 1;
+            for (int x = 15; x < 390; x += 30) {
+                w.objs.push_back(makeBlock(uid++, x, 159));
+                w.objs.push_back(makeBlock(uid++, x, 129, Hazard, 6, 12));
+                w.objs.push_back(makeBlock(uid++, x + 15, 105, Hazard, 6, 12));
+            }
+            w.build();
+            Game start;
+            setupGame(start, w);
+            SearchOptions opt;
+            opt.setTickRate(rate);
+            opt.threads = 1;
+            opt.minPressGap = rate / 16;
+            opt.maxCpsPerPlayer = 16;
+            opt.maxBeamWidth = opt.beamWidth;
+            opt.timeLimit = 5;
+            auto result = searchPath(start, opt);
+            int clicks[2]{};
+            int prev = 0;
+            for (auto action : result.inputs) {
+                int pressed = (action & ~prev) | (action >> 2);
+                for (int i = 0; i < 2; ++i) clicks[i] += (pressed >> i) & 1;
+                prev = action;
+                stepTick(start, action);
+            }
+            check(result.success && start.completed && !start.died && start.isDualMode,
+                  "dual wave : both players clear alternating spikes");
+            check(start.tick < rate && clicks[0] > 0 && clicks[1] > 0 && clicks[0] <= 16 && clicks[1] <= 16,
+                  "dual wave : separate click budgets in a sub-second corridor");
+        }
+
+        {
+            World w;
+            w.levelName = "paired wave gates";
+            w.tickRate = 1200;
+            w.twoPlayer = w.startDual = true;
+            w.startMode = w.startSpeed = 4;
+            w.startY = 100;
+            w.maxGameplayY = 2400;
+            w.length = 1260;
+            int uid = 1;
+            for (int i = 0; i < 42; ++i) {
+                float const x = (400 + i*38)*.48f;
+                float const sign = i%2 ? -1.f : 1.f;
+                for (float offset : {2.12f, 6.72f})
+                    w.objs.push_back(makeBlock(uid++, x, 238.24f + sign*offset, Hazard, 1.04f, 1.92f));
+                w.objs.push_back(makeBlock(uid++, x, 211, Solid, 20, 26));
+                w.objs.push_back(makeBlock(uid++, x, 265, Solid, 20, 25));
+            }
+            w.build();
+            Game g;
+            setupGame(g, w);
+            SearchOptions opt;
+            opt.setTickRate(w.tickRate);
+            opt.threads = 1;
+            opt.minPressGap = 75;
+            opt.maxCpsPerPlayer = 16;
+            opt.maxBeamWidth = opt.beamWidth = 48;
+            opt.timeLimit = 5;
+            auto result = searchPath(g, opt);
+            std::vector<int> clicks[2];
+            int prev = 0;
+            bool legal = true;
+            for (auto action : result.inputs) {
+                int pressed = (action & ~prev) | (action >> 2);
+                for (int i = 0; i < 2; ++i) if (pressed & (1 << i)) {
+                    auto& times = clicks[i];
+                    if (times.size() >= 16) legal &= g.tick - times[times.size()-16] >= w.tickRate;
+                    times.push_back(g.tick);
+                }
+                prev = action;
+                stepTick(g, action);
+            }
+            check(result.success && g.completed && !g.died && legal && clicks[0].size() > 16 &&
+                  clicks[1].size() > 16, "dual wave : enter paired gates and stay within rolling 16 CPS at 1200 TPS");
+        }
+
+        {
             World w;
             w.levelName = "synth2p";
             w.length = 3000;
@@ -1933,6 +2153,18 @@ namespace {
             Game start;
             setupGame(start, w);
             SearchResult r = searchPath(start, opt);
+            // Round trip every legal pair of up, held and same-tick tap inputs.
+            for (int action = 0; action < 16; ++action)
+                check(inputDigit("0123456789ABCDEF"[action]) == action, "2 players : text input round trip");
+            std::string edges;
+            ap::emitButtons(0, 15, [&](bool down, bool p2) {
+                edges += p2 ? (down ? 'B' : 'b') : (down ? 'A' : 'a');
+            });
+            check(edges == "AaABbB", "swift : ordered presses for both players");
+            Game tapped = start;
+            stepTick(tapped, 12);
+            check(!tapped.p1Btn && !tapped.p2Btn && !tapped.p1.holdingJump && !tapped.p2.holdingJump,
+                  "2 players : taps leave both buttons released");
             int p1Presses = 0;
             int p2Presses = 0;
             uint8_t prev = 0;
@@ -2307,13 +2539,13 @@ namespace {
             if (!std::strcmp(argv[a], "--half") && a + 1 < argc) halfTick = std::atoi(argv[++a]);
         size_t i = 0;
         for (; i < line.size() && !g.died && !g.completed; ++i) {
-            uint8_t const b = static_cast<uint8_t>(line[i] >= '0' && line[i] <= '3' ? line[i] - '0' : 0);
+            uint8_t const b = static_cast<uint8_t>(std::max(0, inputDigit(line[i])));
             g_trace = (static_cast<int>(i) == traceTick);
             if (static_cast<int>(i) == halfTick) {
                 uint8_t const prev =
-                        static_cast<uint8_t>(i > 0 && line[i - 1] >= '0' && line[i - 1] <= '3' ? line[i - 1] - '0' : 0);
-                stepTickDt(g, prev, 0.125f, true);
-                stepTickDt(g, b, 0.125f, true);
+                        static_cast<uint8_t>(i > 0 ? std::max(0, inputDigit(line[i - 1])) & 3 : 0);
+                stepTickDt(g, prev, w.physicsStep() * .5f, true);
+                stepTickDt(g, b, w.physicsStep() * .5f, true);
             } else {
                 stepTick(g, b);
             }
@@ -2434,7 +2666,7 @@ namespace {
             std::getline(macroFile, line);
             std::vector<uint8_t> inputs;
             for (char c : line)
-                if (c >= '0' && c <= '3') inputs.push_back(static_cast<uint8_t>(c - '0'));
+                if (inputDigit(c) >= 0) inputs.push_back(static_cast<uint8_t>(inputDigit(c)));
             return inputs;
         };
         auto macroA = readMac(argv[3]);
@@ -2552,7 +2784,7 @@ namespace {
         };
         sample();
         for (size_t i = 0; i < line.size() && !g.died && !g.completed; ++i) {
-            uint8_t const b = static_cast<uint8_t>(line[i] >= '0' && line[i] <= '3' ? line[i] - '0' : 0);
+            uint8_t const b = static_cast<uint8_t>(std::max(0, inputDigit(line[i])));
             stepTick(g, b);
             std::fprintf(f, "{\"p\":[%d,%.2f,%.2f,%d,%d,\"%c\",%.2f,%d]}\n", g.tick - 1, g.p1.x, g.p1.y, b & 1,
                          g.p1.isUpsideDown ? 1 : 0, modeChar(g.p1), g.p1.vehicleSize, g.isDualMode ? 1 : 0);
@@ -2616,7 +2848,7 @@ namespace {
             if (g.isDualMode) std::fprintf(f, "{\"p2\":[%d,%.2f,%.2f]}\n", g.tick - 1, g.p2.x, g.p2.y);
         };
         for (size_t i = 0; i < line.size() && !g.died && !g.completed && (T < 0 || static_cast<int>(i) < T); ++i)
-            step(static_cast<uint8_t>(line[i] >= '0' && line[i] <= '3' ? line[i] - '0' : 0));
+            step(static_cast<uint8_t>(std::max(0, inputDigit(line[i]))));
         for (int k = 0; k < thenN && !g.died && !g.completed; ++k) step(thenBtn != 0);
         float const cx = haveAt ? atX : g.p1.x;
         float const cy = haveAt ? atY : g.p1.y;
@@ -2660,7 +2892,7 @@ namespace {
         std::getline(macroFile, line);
         std::vector<uint8_t> inputs;
         for (char c : line)
-            if (c >= '0' && c <= '3') inputs.push_back(static_cast<uint8_t>(c - '0'));
+            if (inputDigit(c) >= 0) inputs.push_back(static_cast<uint8_t>(inputDigit(c)));
         RobustOptions robustOpt;
         robustOpt.apply = false;
         std::string out;
@@ -2690,7 +2922,7 @@ namespace {
         std::printf("\n");
         if (!out.empty()) {
             std::ofstream outFile(out);
-            for (uint8_t b : result) outFile << static_cast<char>('0' + b);
+            for (uint8_t b : result) outFile << "0123456789ABCDEF"[b & 15];
             outFile << "\n";
         }
         return 0;
@@ -2726,7 +2958,7 @@ namespace {
             FILE* fp = std::fopen(argv[4], "r");
             int ch;
             while (fp && (ch = std::fgetc(fp)) != EOF)
-                if (ch >= '0' && ch <= '3') mac.push_back(static_cast<uint8_t>(ch - '0'));
+                if (inputDigit(ch) >= 0) mac.push_back(static_cast<uint8_t>(inputDigit(ch)));
             if (fp) std::fclose(fp);
             if (g.trig.on && g.trig.h) {
                 TrigMotion const& motion0 = g.trig.r().M();
@@ -2879,7 +3111,7 @@ namespace {
                     std::ifstream f(mac);
                     char ch;
                     while (f.get(ch))
-                        if (ch >= '0' && ch <= '3') inputs.push_back(static_cast<uint8_t>(ch - '0'));
+                        if (inputDigit(ch) >= 0) inputs.push_back(static_cast<uint8_t>(inputDigit(ch)));
                     if (inputs.empty()) {
                         std::fprintf(stderr, "%s : empty macro\n", mac.c_str());
                         return 1;
@@ -2961,6 +3193,7 @@ namespace {
             int (*run)();
         };
         Suite const suites[] = {{"synth", [] { return cmdSynth(false); }},
+                                {"tickrates", [] { return cmdTickRates(); }},
                                 {"synthcore", [] { return cmdSynthCore(); }},
                                 {"synthmove", [] { return cmdSynthMove(); }},
                                 {"synthslope", [] { return cmdSynthSlope(false); }}};
@@ -2985,6 +3218,7 @@ int main(int argc, char** argv) {
     if (!std::strcmp(argv[1], "info")) return cmdInfo(argc, argv);
     if (!std::strcmp(argv[1], "test")) return cmdTest();
     if (!std::strcmp(argv[1], "synth")) return cmdSynth(true) ? 1 : 0;
+    if (!std::strcmp(argv[1], "tickrates")) return cmdTickRates() ? 1 : 0;
     if (!std::strcmp(argv[1], "bench")) return cmdBench(argc, argv);
     if (!std::strcmp(argv[1], "synthsearch")) return cmdSynthSearch(argc, argv);
     if (!std::strcmp(argv[1], "solve")) return cmdSolve(argc, argv);

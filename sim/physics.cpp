@@ -646,7 +646,11 @@ namespace ap::sim {
             p.jumpBuffered = true;
             p.stateRingJump = true;
             p.padRingRelated = false;
-            p.ringRelatedSet.clear();
+            // Keep consumed orbs through a swift's second press and the collision pass.
+            if (p.ringPressCommand != g.commandIndex) {
+                p.ringRelatedSet.clear();
+                p.ringPressCommand = g.commandIndex;
+            }
             p.stateJumpBuffered = p.jumpBuffered ? 1 : 0;
             p.stateRingJump2 = p.stateRingJump;
             p.touchedRing = false;
@@ -1411,7 +1415,7 @@ namespace ap::sim {
         p.dashRing = 0;
         if (!p.isShip && !p.isBird && !p.isDart && !p.isSwing && !p.isRobot && !p.isSpider) {
             int const frames = std::max(0, g.tick - p.dashArtTick - 1);
-            float const rotation = p.dashArtSign * (288.f / 0.3f) * (1.f / 240.f) * static_cast<float>(frames);
+            float const rotation = p.dashArtSign * (288.f / 0.3f) * (1.f / (g.world ? g.world->tickRate : kDefaultTickRate)) * static_cast<float>(frames);
             if (p.rotation != rotation) {
                 p.rotation = rotation;
                 playerMoved(p);

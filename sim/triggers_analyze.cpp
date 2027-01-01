@@ -1900,7 +1900,7 @@ namespace ap::sim {
             for (auto const& follow : w.advDefs) {
                 if (!(follow.delay > 0.f || follow.delayV != 0.f)) continue;
                 int const size = static_cast<int>(
-                        std::ceil(static_cast<float>(static_cast<double>(follow.delayV + follow.delay) / 0.004166666666666667)) + 1.f);
+                        std::ceil(static_cast<float>(static_cast<double>(follow.delayV + follow.delay) / (1.0 / w.tickRate))) + 1.f);
                 maxSize = std::max(maxSize, size);
                 if (follow.key < 0)
                     addKey(follow.key, size);

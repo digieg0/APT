@@ -137,6 +137,31 @@ namespace ap::sim {
             node.lin1 = node.lin0;
             node.lastPress = -1000000;
             node.lastRelease = -1000000;
+            if (root.g->twoPlayerMode) {
+                // The saved path consists of the committed inputs and this root's tail.
+                auto const& tail = *root.tail;
+                int const prior = static_cast<int>(opt.priorInputs.size());
+                int const size = prior + static_cast<int>(inputs.size() + tail.size());
+                auto buttons = [&](int i) -> int {
+                    if (i < 0) return prior ? 0 : (start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0);
+                    if (i < prior) return opt.priorInputs[i];
+                    i -= prior;
+                    return i < static_cast<int>(inputs.size()) ? inputs[i] : tail[i - inputs.size()];
+                };
+                int const limit = std::min(60, opt.maxCpsPerPlayer);
+                int const span = limit > 0 ? root.g->world->tickRate : opt.minPressGap;
+                for (int d = std::min(span - 1, size); d >= 1; --d) {
+                    int const act = buttons(size - d);
+                    int const pressed = (act & ~buttons(size - d - 1)) | (act >> 2);
+                    if (limit > 0) {
+                        for (int i = 0; i < 2; ++i)
+                            for (int n = pressCount(buttons(size - d - 1), act, 1 << i); n > 0; --n)
+                                node.presses[i].push(atTick - d + span, limit);
+                    }
+                    if (pressed & 1) node.lastPress = std::max(node.lastPress, atTick - d);
+                    if (pressed & 2) node.lastPress2 = std::max(node.lastPress2, atTick - d);
+                }
+            }
             rootTails.push_back(*root.tail);
         }
         for (auto& node : curBuckets[0]) live.push_back(&node);
@@ -249,8 +274,7 @@ namespace ap::sim {
         res.presses = 0;
         uint8_t prevButtons = static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0));
         for (uint8_t buttons : res.inputs) {
-            if ((buttons & 1) && !(prevButtons & 1)) ++res.presses;
-            if ((buttons & 2) && !(prevButtons & 2)) ++res.presses;
+            res.presses += pressCount(prevButtons, buttons, 1) + pressCount(prevButtons, buttons, 2);
             prevButtons = buttons;
         }
         res.stats.ticksSimulated = simulated.load();
@@ -486,10 +510,10 @@ namespace ap::sim {
         int const lead = std::clamp((tick - played) / 3, opt.minLeadLow, opt.minLead);
         int const publishedTo = hard.back().tick;
         bool const starvingNow = opt.starving && opt.starving->load(std::memory_order_relaxed);
-        if (played == 0 && !starvingNow && tick - hard.front().tick < kStartLead) return;
+        if (played == 0 && !starvingNow && tick - hard.front().tick < 10 * rate) return;
         if (publishedTo < played + lead / 2 + 1) {
             int const depthAvail = tick - publishedTo;
-            int const behind = (played == 0 && !starvingNow) ? 240 : 8;
+            int const behind = (played == 0 && !starvingNow) ? rate : 8;
             int cut = std::min(played + lead - publishedTo, depthAvail - behind);
             if (opt.starving && opt.starving->load(std::memory_order_relaxed) && widenedAtTick >= 0)
                 capLiftedAt = widenedAtTick;

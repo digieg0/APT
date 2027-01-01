@@ -40,7 +40,7 @@ namespace ap::sim {
         Node& parent = *live[i];
         Game* const parentGame = parent.g;
         if (nThreads > 1) trigLocalize(*parentGame, localCtx[static_cast<size_t>(wk.worker)]);
-        bool const holdingBefore = parentGame->p1.holdingJump;
+        bool const holdingBefore = parentGame->twoPlayerMode ? parentGame->p1Btn : parentGame->p1.holdingJump;
         bool const holding2Before = parentGame->p2Btn;
         bool const twoButtons = parentGame->twoPlayerMode && parentGame->isDualMode;
 
@@ -93,12 +93,15 @@ namespace ap::sim {
         RingList prevRings2;
         if (parentGame->isDualMode) prevRings2 = parentGame->p2.touchingRings;
         bool const nRing = parent.ringSincePress;
-        int const gapHere = gapNow;
-        bool const canPress = holdingBefore || tick - nLastPress >= gapHere || (nRing && tick - nLastPress >= std::min(gapHere, kRingGap));
+        // Independent controls each have their own full CPS budget.
+        int const gapHere = parentGame->twoPlayerMode ? opt.minPressGap :
+                            (nRing ? std::min(gapNow, kRingGap) : gapNow);
+        bool const rolling = parentGame->twoPlayerMode && opt.maxCpsPerPlayer > 0;
+        bool const canPress = holdingBefore || (rolling ? tick >= parent.presses[0].until[0] : tick - nLastPress >= gapHere);
 
-        uint8_t acts[4];
+        uint8_t acts[16];
         int nActs = 0;
-        bool const canPress2 = holding2Before || tick - nLastPress >= gapHere || (nRing && tick - nLastPress >= std::min(gapHere, kRingGap));
+        bool const canPress2 = holding2Before || (rolling ? tick >= parent.presses[1].until[0] : tick - parent.lastPress2 >= gapHere);
         bool const segMode = parentGame->p1.isDart && !twoButtons;
         int const minSeg = std::max(1, opt.minPressGap / 3);
         for (int buttons = 0; buttons < (twoButtons ? 4 : 2); ++buttons) {
@@ -106,6 +109,28 @@ namespace ap::sim {
             if ((buttons & 2) && !canPress2) continue;
             acts[nActs++] = static_cast<uint8_t>(buttons);
         }
+        // Up, hold, tap, or tap then hold (swift) per independent button.
+        auto addOrbActions = [&](int index, RingList const& rings, RingList const* linked) {
+            bool tap = false, swift = false;
+            auto inspect = [&](RingList const& list) {
+                for (int uid : list) {
+                    auto ring = parentGame->objByUid(uid);
+                    if (!ring) continue;
+                    int const type = ring.getType();
+                    tap |= type == GravityDashRing || type == DashRing;
+                    swift |= ring.o->multiActivate || type == CustomRing || ring.o->claimTouch;
+                }
+            };
+            inspect(rings);
+            if (linked) inspect(*linked);
+            if (rolling && (opt.maxCpsPerPlayer < 2 || tick < parent.presses[index].until[1])) swift = false;
+            int const mask = 1 << index;
+            int const count = nActs;
+            for (int a = 0; a < count; ++a)
+                if ((acts[a] & mask) ? swift : tap) acts[nActs++] = acts[a] | (mask << 2);
+        };
+        if (canPress && !holdingBefore) addOrbActions(0, prevRings1, twoButtons ? nullptr : &prevRings2);
+        if (twoButtons && canPress2 && !holding2Before) addOrbActions(1, prevRings2, nullptr);
         if (nActs > 1 && acts[0] == 0 && parentGame->p1.controlsDisabled &&
             (!parentGame->isDualMode || parentGame->p2.controlsDisabled) && nSpan.cdFrom >= 0 &&
             parentGame->tick - nSpan.cdFrom >= kCutsceneTicks) {
@@ -191,7 +216,7 @@ namespace ap::sim {
     auto SearchRun::stepChild(ExpandWorker& wk, ParentInfo& pn, int ai, ChildStep& c) -> void {
         c.act = pn.acts[ai];
         c.hold = (c.act & 1) != 0;
-        c.isPress = (c.hold && !pn.holdingBefore) || ((c.act & 2) && !pn.holding2Before);
+        c.isPress = (c.act & 12) || (c.hold && !pn.holdingBefore) || ((c.act & 2) && !pn.holding2Before);
         if (ai == pn.nActs - 1)
             c.game = pn.parentGame;
         else {
@@ -671,6 +696,9 @@ namespace ap::sim {
                     }
                 }
                 c.child->cost += rewarded ? -opt.pressCost : opt.pressCost;
+                int const previous = (pn.holdingBefore ? 1 : 0) | (pn.holding2Before ? 2 : 0);
+                int const presses = pressCount(previous, c.act, 1) + pressCount(previous, c.act, 2);
+                c.child->cost += (presses - 1) * opt.pressCost;
                 if (movedAway) c.child->cost += opt.missedSpeedCost * movedAway;
             }
 
@@ -776,7 +804,8 @@ namespace ap::sim {
 
     // press times, key, class and lineage of the child, then merges it with an equal child of this worker
     auto SearchRun::finishChild(ExpandWorker& wk, ParentInfo& pn, int ai, ChildStep& c) -> void {
-        c.child->lastPress = c.isPress ? tick : pn.nLastPress;
+        c.child->lastPress = (c.act & 5) && !pn.holdingBefore ? tick : pn.nLastPress;
+        c.child->lastPress2 = (c.act & 10) && !pn.holding2Before ? tick : pn.parent.lastPress2;
         c.child->lastRelease = (pn.holdingBefore && !c.hold) ? tick : pn.nLastRelease;
 
         int const segCost = std::max(1, opt.pressCost / 2);
@@ -792,7 +821,38 @@ namespace ap::sim {
             c.child->ringSincePress = c.isPress ? ringNow : (pn.nRing || ringNow);
         }
 
+        c.child->flightApproach = flightPenalty(*c.game);
         c.child->key = makeKey(*c.game, layerQY, layerQV);
+        if (!waveRuns.empty()) {
+            float const a = waveError(*c.game, c.game->p1);
+            float const b = c.game->isDualMode ? waveError(*c.game, c.game->p2) : INFINITY;
+            if (std::isfinite(a) || std::isfinite(b)) {
+                c.child->waveError = std::min(a, 256.f) + std::min(b, 256.f);
+                // Do not merge different approaches at the speed portal.
+                auto phase = [](float x) { return uint32_t(std::lround(x * 512.f)); };
+                if (std::isfinite(a)) c.child->key.extra ^= phase(c.game->p1.x) * 2654435761u;
+                if (std::isfinite(b)) c.child->key.extra ^= phase(c.game->p2.x) * 2246822519u;
+            }
+        }
+        if (c.game->twoPlayerMode && opt.maxCpsPerPlayer > 0) {
+            for (int i = 0; i < 2; ++i) {
+                auto& window = c.child->presses[i];
+                window = pn.parent.presses[i];
+                int const mask = 1 << i;
+                int const previous = (i ? pn.holding2Before : pn.holdingBefore) ? mask : 0;
+                for (int n = pressCount(previous, c.act, mask); n > 0; --n)
+                    window.push(tick + c.game->world->tickRate, std::min(60, opt.maxCpsPerPlayer));
+                int const wait = std::max(0, window.until[0] - tick - 1);
+                c.child->key.extra ^= static_cast<uint32_t>(wait) * (i ? 2246822519u : 2654435761u);
+            }
+        } else if (c.game->twoPlayerMode) {
+            // Equal positions can have different legal next inputs.
+            auto remaining = [&](int last) {
+                return static_cast<uint32_t>(std::max(0, last + opt.minPressGap - tick - 1));
+            };
+            c.child->key.extra ^= remaining(c.child->lastPress) * 2654435761u ^
+                                  remaining(c.child->lastPress2) * 2246822519u;
+        }
         c.child->cls = classOfState(c.child->key, *c.game);
         if (lineageBoundary) {
             c.child->lin1 = pn.parent.lin0;

@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include <Geode/Geode.hpp>
+#include "settings.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -28,12 +28,19 @@ namespace ap {
         int release() const { return press + hold; }
     };
 
+    struct MacroExportPaths {
+        std::filesystem::path json;
+        std::filesystem::path gdr2;
+        std::filesystem::path aml;
+    };
+
     class Macro {
     public:
+        int tickRate = Settings::get().tickRate;
         std::vector<Toggle> toggles;
 
         // removes every toggle
-        void clear() { toggles.clear(); }
+        void clear() { toggles.clear(); tickRate = Settings::get().tickRate; }
         // true if the macro has no toggle
         bool empty() const { return toggles.empty(); }
         size_t inputCount() const;
@@ -44,7 +51,7 @@ namespace ap {
         bool heldBefore(int step) const;
         void truncateBefore(int step);
 
-        geode::Result<std::filesystem::path> exportGDR(std::filesystem::path const& dir, std::string const& levelName, int levelId, std::string const& botVersion, std::string const& fileSuffix = "") const;
+        geode::Result<MacroExportPaths> exportFiles(std::filesystem::path const& dir, std::string const& levelName, int levelId, std::string const& botVersion, std::string const& fileSuffix = "") const;
     };
 
     struct MacroFile {

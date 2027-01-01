@@ -12,7 +12,7 @@ namespace ap {
     namespace {
         std::mutex s_keyMx;
         std::array<std::string, static_cast<size_t>(Action::Count)> s_keyNames;
-        constexpr char const* kMenuSettings[] = {"safe-mode",   "auto-reset",     "save-on-death",     "fast-search", "max-cps",     "search-beam",    "search-time-limit", "overlay", "show-status", "status-position"};
+        constexpr char const* kMenuSettings[] = {"tps-bypass", "physics-tps", "safe-mode",   "auto-reset",     "save-on-death",     "fast-search", "max-cps",     "search-beam",    "search-time-limit", "overlay", "show-status", "status-position"};
     }
 
     // the only instance of the settings

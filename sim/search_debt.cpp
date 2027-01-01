@@ -168,7 +168,7 @@ namespace ap::sim {
     auto SearchRun::effBeam(Rung const& rung, int from) -> int {
         int width = std::min(opt.maxBeamWidth, opt.beamWidth * rung.mul);
         if (opt.playedTicks) {
-            int const window = std::max(240, tick - from);
+            int const window = std::max(rate, tick - from);
             width = std::min(width, opt.beamWidth * std::max(4, (kFourSeconds * 4) / window));
         }
         return width;

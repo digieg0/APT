@@ -5,6 +5,157 @@
 #include <cstring>
 
 namespace ap::sim {
+    // Paired tips in a slalom alternate above and below the middle line.
+    // Use the inner tip of each pair. This is only a ranking hint: every
+    // action still goes through the normal CPS, physics and collision checks.
+    void SearchRun::findWaveRuns(World const& world) {
+        std::vector<std::pair<float, float>> tips;
+        for (auto const& o : world.objs) {
+            if (o.type != Hazard || o.radius > 0 || o.noTouch || o.rect.w > 4 || o.rect.h > 5) continue;
+            tips.emplace_back(o.x, o.y);
+        }
+        std::sort(tips.begin(), tips.end());
+        struct Pair { float x, lo, hi; };
+        std::vector<Pair> pairs;
+        for (size_t i = 1; i < tips.size(); ++i) {
+            auto [x, y] = tips[i];
+            auto [prev, lo] = tips[i-1];
+            if (x == prev && y - lo > 1 && y - lo < 10) pairs.push_back({x, lo, y});
+        }
+        for (size_t i = 0; i + 7 < pairs.size();) {
+            float const pitch = pairs[i+1].x - pairs[i].x;
+            if (pitch < 10 || pitch > 80 || std::abs(pairs[i+1].lo - pairs[i].lo) < 1) {
+                ++i;
+                continue;
+            }
+            size_t j = i + 2;
+            for (; j < pairs.size(); ++j) {
+                auto const& ref = pairs[i + (j-i)%2];
+                if (std::abs(pairs[j].x - pairs[j-1].x - pitch) > .5f ||
+                    std::abs(pairs[j].lo - ref.lo) > .1f || std::abs(pairs[j].hi - ref.hi) > .1f) break;
+            }
+            if (j-i < 8) { ++i; continue; }
+            auto const& a = pairs[i];
+            auto const& b = pairs[i+1];
+            WaveRun run{{}, (std::max(a.lo,b.lo) + std::min(a.hi,b.hi)) * .5f, a.lo > b.lo};
+            for (; i < j; ++i) run.gates.push_back(pairs[i].x);
+            waveRuns.push_back(std::move(run));
+        }
+    }
+
+    float SearchRun::waveError(Game const& game, Player const& p) const {
+        constexpr float none = std::numeric_limits<float>::infinity();
+        if (!p.isDart || p.isSideways || p.isGoingLeft || p.isDashing || p.vehicleSize != 1.f) return none;
+        for (auto const& run : waveRuns) {
+            auto const& xs = run.gates;
+            if (p.x < xs.front()-240 || p.x > xs.back()+6 || std::abs(p.y-run.center) > 180) continue;
+            // X is rounded to float at world coordinates on every step;
+            // the vertical increment is rounded at the corridor's height.
+            float const step = float(p.playerSpeed * p.speedMultiplier * game.world->physicsStep());
+            float const dx = (p.x + step) - p.x;
+            float const dy = (run.center + step) - run.center;
+            if (dx <= 0 || dy <= 0) continue;
+            int const half = int(std::lround((xs.back()-xs.front()) / ((xs.size()-1)*dx)));
+            if (half < 2) continue;
+            float lo = xs.front(), hi = lo;
+            for (size_t i = 1; i < xs.size(); ++i) {
+                float const origin = xs[i] - float(i * half)*dx;
+                lo = std::min(lo, origin);
+                hi = std::max(hi, origin);
+            }
+            if (hi-lo > dx) continue;
+            float const origin = (lo+hi)*.5f;
+            int const t = int(std::lround((p.x-origin)/dx));
+            float const miss = std::abs(p.x - (origin + t*dx));
+            float const dir = run.firstLow ? 1.f : -1.f;
+            int const phase = t < 0 ? t : half - std::abs(t % (2*half) - half);
+            float const target = run.center + dir * (phase - half*.5f)*dy;
+            return std::abs(p.y-target) + miss;
+        }
+        return none;
+    }
+
+    // Sample the actual moved blocks once per layer. This only affects ranking,
+    // never collision tests. Keep separate targets for offset dual players.
+    auto SearchRun::findFlightGap(Game& game, Player const& p) -> FlightGap {
+        if (!p.isShip || p.isSideways || p.isGoingLeft) return {};
+        World const& w = *game.world;
+        Rect const inner = playerInnerRect(p);
+        Rect const outer = playerRect(p);
+        struct Obstacle {
+            Rect box;
+            bool hazard;
+        };
+        std::vector<Obstacle> obstacles;
+        auto add = [&](int i) {
+            auto obj = game.obj(i);
+            int const type = obj.getType();
+            bool const hazard = type == Hazard && obj.o->radius <= 0.f && !obj.hasOrientedBox();
+            if ((type != Solid && !hazard) || obj.disabled() || obj.o->passable || obj.o->noTouch) return;
+            auto box = obj.getObjectRect();
+            if ((!hazard && box.w < 12) || box.x > p.x + 112 || box.x + box.w < p.x - outer.w ||
+                box.y > p.y + 60 || box.y + box.h < p.y - 60) return;
+            // Hazards test the full hitbox. A ship can brush a solid until its
+            // inner hitbox intersects it.
+            Rect const hitbox = hazard ? outer : inner;
+            box.x -= hitbox.w * .5f;
+            box.w += hitbox.w;
+            box.y -= hitbox.h * .5f;
+            box.h += hitbox.h;
+            obstacles.push_back({box, hazard});
+        };
+        int const y = w.cellYOfF(p.y);
+        for (int x = std::max(0, World::cellOfF(p.x)-1); x <= World::cellOfF(p.x+112)+1; ++x) {
+            for (int cy = std::max(0, y-1); cy <= (w.ySection ? y+1 : 0); ++cy) {
+                if (auto const* moved = game.trig.on ? trigCell(game, x, cy) : nullptr) {
+                    for (int i : *moved) add(i);
+                } else if (size_t(x) < w.cells.size() && size_t(cy) < w.cells[x].size()) {
+                    for (int i : w.cells[x][cy]) add(i);
+                }
+            }
+        }
+        FlightGap best;
+        for (auto const& below : obstacles) for (auto const& above : obstacles) {
+            auto const& lower = below.box;
+            auto const& upper = above.box;
+            bool const hasHazard = below.hazard || above.hazard;
+            float const gap = upper.y - lower.y - lower.h;
+            if (gap <= 0.f || gap > (hasHazard ? 18.f : 4.f)) continue;
+            float const left = std::max(lower.x, upper.x);
+            float const right = std::min(lower.x + lower.w, upper.x + upper.w);
+            float const center = upper.y - gap * .5f;
+            if (right - left < (hasHazard ? 2.f : 12.f + inner.w) || right < p.x ||
+                std::abs(center - p.y) > 38.f) continue;
+            if (best.active && (left > best.left ||
+                    (left == best.left && std::abs(center - p.y) >= std::abs(best.center - p.y)))) continue;
+            float const probeX = (left + right) * .5f;
+            if (std::any_of(obstacles.begin(), obstacles.end(), [&](Obstacle const& other) {
+                    auto const& box = other.box;
+                    return box.x <= probeX && probeX <= box.x + box.w &&
+                           box.y <= center && center <= box.y + box.h;
+                })) continue;
+            best = {left, right, center, gap * .5f, true};
+        }
+        return best;
+    }
+
+    int SearchRun::flightPenalty(Game const& game) const {
+        float penalty = 0;
+        for (int i = 0; i < 2; ++i) {
+            auto const& target = flightGap[i];
+            auto const& p = i ? game.p2 : game.p1;
+            if (!target.active || !p.isShip || p.x > target.right + 4 || (i && !game.isDualMode)) continue;
+            float const dx = std::max(0.f, target.left - p.x);
+            float const slope = p.isDashing ? float(p.dashY) :
+                float(p.yVelocity) / std::max(.01f, float(p.speedMultiplier * p.playerSpeed));
+            float const error = std::abs(p.y - target.center + slope * std::min(dx, 26.f));
+            float const outside = std::max(0.f, error - target.halfWidth * .6f);
+            penalty += std::min(120.f, (24.f * outside + 4.f * error) / (1.f + dx * .2f)
+                                + 6.f * std::abs(slope) / (1.f + target.halfWidth));
+        }
+        return int(penalty);
+    }
+
     // stops when the caller cancels; in live mode, also takes back the unplayed path when the player loses an attempt
     auto SearchRun::checkCancelled() -> Flow {
         if (cancel && cancel->load()) {
@@ -120,6 +271,16 @@ namespace ap::sim {
                     fineNow = true;
                     break;
                 }
+        flightGap[0] = flightGap[1] = {};
+        if (nLive && live[0]->g && live[0]->g->twoPlayerMode && live[0]->g->isDualMode) {
+            auto& game = *live[0]->g;
+            flightGap[0] = findFlightGap(game, game.p1);
+            flightGap[1] = findFlightGap(game, game.p2);
+            if (flightGap[0].active || flightGap[1].active) {
+                layerQY = std::min(layerQY, .0625f);
+                layerQV = std::min(layerQV, .03125f);
+            }
+        }
         lineageBoundary = (tick % kLineagePeriod) == 0;
         for (auto& pt : part) pt.clear();
         for (auto& v : killersOf) v.clear();
@@ -245,7 +406,7 @@ namespace ap::sim {
             liveNext.resize(writePos);
             sortBuf.clear();
             for (Node* p : liveNext) {
-                uint64_t const costBits = static_cast<uint64_t>(std::min(p->cost, 0xffff)) & 0xffffu;
+                uint64_t const costBits = static_cast<uint64_t>(std::min(p->cost + p->flightApproach, 0xffff)) & 0xffffu;
                 uint64_t const fragBits = static_cast<uint64_t>(std::min(p->frag, 0xff)) & 0xffu;
                 uint64_t const pressBits = static_cast<uint64_t>(std::clamp(p->lastPress + 0xffff - tick, 0, 0xffff));
                 uint64_t const hashBits =
@@ -258,6 +419,13 @@ namespace ap::sim {
                 return a.first != b.first ? a.first < b.first : nodeLess(*a.second, *b.second);
             });
             for (size_t i = 0; i < sortBuf.size(); ++i) liveNext[i] = sortBuf[i].second;
+            // The first slot survives diversity pruning. Keep one candidate
+            // for the precise rhythm, leaving the rest of the beam independent.
+            if (!waveRuns.empty() && !liveNext.empty()) {
+                auto best = std::min_element(liveNext.begin(), liveNext.end(),
+                    [](Node* a, Node* b) { return a->waveError < b->waveError; });
+                if (std::isfinite((*best)->waveError)) std::iter_swap(liveNext.begin(), best);
+            }
             if (track.on) {
                 track.rankPre = -1;
                 track.nPre = static_cast<int>(liveNext.size());
@@ -336,13 +504,13 @@ namespace ap::sim {
             int const played = opt.playedTicks->load();
             int const lead = tick - played;
             if (played > res.startTick) {
-                if (lead < 240)
+                if (lead < rate)
                     beamEff = std::max(40, beam / 3);
-                else if (lead < 480)
+                else if (lead < 2 * rate)
                     beamEff = std::max(50, beam / 2);
-                else if (lead < 1200)
+                else if (lead < 5 * rate)
                     beamEff = std::max(60, beam * 2 / 3);
-                else if (lead < 2400)
+                else if (lead < 10 * rate)
                     beamEff = std::max(75, beam * 5 / 6);
             }
             if (beamEff < beam) lastReducedTick = tick;
@@ -483,6 +651,15 @@ namespace ap::sim {
                     for (size_t i = 0; i < nNodes; ++i) {
                         Player const& p = liveNext[i]->g->p1;
                         divF[i] = DivF{(p.isSideways ? p.x : p.y) * 0.125f, static_cast<float>(p.yVelocity) * 0.5f, liveNext[i]->cls & 0x3ffu};
+                        // Keep alternatives for the second player even when P1 follows the same line.
+                        auto const& game = *liveNext[i]->g;
+                        if (game.twoPlayerMode && game.isDualMode) {
+                            auto const& p2 = game.p2;
+                            divF[i].v2 = (p2.isSideways ? p2.x : p2.y) * 0.125f;
+                            divF[i].vy2 = static_cast<float>(p2.yVelocity) * 0.5f;
+                            divF[i].mode |= static_cast<uint32_t>(modeCharOf(p2)) << 10;
+                            divF[i].mode |= static_cast<uint32_t>(p2.isUpsideDown) << 18;
+                        }
                     }
                     for (int slot = 0; slot < reserve; ++slot) {
                         size_t pick = static_cast<size_t>(slot);
@@ -505,7 +682,9 @@ namespace ap::sim {
                         DivF const picked = divF[slotIdx];
                         for (size_t i = slotIdx + 1; i < nNodes; ++i) {
                             DivF const& other = divF[i];
-                            float const dist = other.mode != picked.mode ? 1e6f : std::fabs(other.v - picked.v) + std::fabs(other.vy - picked.vy);
+                            float const dist = other.mode != picked.mode ? 1e6f :
+                                    std::fabs(other.v - picked.v) + std::fabs(other.vy - picked.vy) +
+                                    std::fabs(other.v2 - picked.v2) + std::fabs(other.vy2 - picked.vy2);
                             if (dist < divDist[i]) divDist[i] = dist;
                         }
                     }
@@ -544,6 +723,28 @@ namespace ap::sim {
                                   [](Node* a, Node* b) { return nodeLess(*a, *b); });
                         reserve = static_cast<int>(reserveEnd);
                     }
+                }
+            }
+
+            // In a shared wave corridor both players can follow one line, even
+            // with opposite gravity. Keep some parallel paths alongside the
+            // spread-out pairs selected by the distance heuristic.
+            if (maxKeep >= 16 && static_cast<int>(liveNext.size()) > maxKeep &&
+                liveNext.front()->g->twoPlayerMode) {
+                auto first = liveNext.begin() + reserve;
+                auto dst = first;
+                for (auto it = first; it != liveNext.end() && dst - first < maxKeep / 5; ++it) {
+                    Game const& g = *(*it)->g;
+                    auto const& a = g.p1;
+                    auto const& b = g.p2;
+                    if (!g.isDualMode || !a.isDart || !b.isDart || a.isSideways || b.isSideways ||
+                        std::fabs(a.x - b.x) > 1.f || std::fabs(a.y - b.y) > 2.f ||
+                        a.yVelocity != b.yVelocity) continue;
+                    std::iter_swap(dst++, it);
+                }
+                if (dst != first) {
+                    reserve += static_cast<int>(dst - first);
+                    std::sort(dst, liveNext.end(), [](Node* a, Node* b) { return nodeLess(*a, *b); });
                 }
             }
 

@@ -149,6 +149,7 @@ namespace ap {
         bool m_playing = false;
         bool m_pendingReset = false;
         bool m_redoReset = false;
+        uint8_t m_scriptHeld = 0;
         int m_redoCount = 0;
         Macro m_playMacro;
 

@@ -1355,7 +1355,14 @@ namespace ap::sim {
     // applies the rung (wider beam, finer grid, smaller press gap) and restarts from its restart point
     auto SearchRun::widenAndRestart() -> Flow {
         if (*rungOf < kNRungs) {
-            Rung const rung = kRungs[*rungOf];
+            Rung rung = kRungs[*rungOf];
+            // With two independent players the joint beam can lose a good approach
+            // to a tight section. Retry that approach before widening far upstream.
+            if (start.twoPlayerMode && *rungOf < 2 && !loopImpasse) {
+                rung.back = std::max(1, start.world->tickRate / (*rungOf == 0 ? 2 : 1));
+                rung.mul = *rungOf == 0 ? 1 : 2;
+                rung.anchor = true;
+            }
             gapNow = gapForRung(*rungOf);
 
             if (*rungOf >= 1) {

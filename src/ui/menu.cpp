@@ -69,6 +69,7 @@ namespace ap::ui {
         public:
             // shows the current key names again, after the keys changed
             virtual void refreshKeys() {}
+            virtual void refreshChecks() {}
 
             // resumes the level after the last window if the menu paused it
             void onClose(CCObject* sender) override {
@@ -152,13 +153,14 @@ namespace ap::ui {
             bool initSettings() {
                 if (!initWindow(360.f, 300.f, "Settings")) return false;
                 m_rows = {
+                        {"physics-tps", 240, 50000, 240},
                         {"max-cps", 2, 60, 1},
                         {"search-beam", 100, 2400, 50},
                         {"search-time-limit", 0, 3600, 10},
                 };
-                char const* names[] = {"Max clicks per second", "Beam (states per tick)", "Offline time budget (s, 0 = none)"};
+                char const* names[] = {"Physics TPS (re-enter level)", "Max clicks per second", "Beam (states per tick)", "Offline time budget (s, 0 = none)"};
                 for (size_t i = 0; i < m_rows.size(); ++i) {
-                    float const y = 90.f - 32.f * static_cast<float>(i);
+                    float const y = 96.f - 29.f * static_cast<float>(i);
                     auto* name = label(names[i], .35f);
                     name->setAnchorPoint({0.f, .5f});
                     m_mainLayer->addChildAtPosition(name, Anchor::Center, ccp(-160.f, y));
@@ -169,7 +171,7 @@ namespace ap::ui {
 
                     auto* input = TextInput::create(60.f, "0", "bigFont.fnt");
                     input->setCommonFilter(CommonFilter::Uint);
-                    input->setMaxCharCount(4);
+                    input->setMaxCharCount(m_rows[i].max > 9999 ? 5 : 4);
                     input->setScale(.8f);
                     input->setString(std::to_string(Mod::get()->getSettingValue<int64_t>(m_rows[i].key)));
                     input->setCallback([this, i](std::string const& text) { this->onTyped(i, text); });
@@ -181,7 +183,7 @@ namespace ap::ui {
                     m_buttonMenu->addChildAtPosition(plus, Anchor::Center, ccp(148.f, y));
                 }
 
-                float const cornerY = 90.f - 32.f * 3.f;
+                float const cornerY = 96.f - 29.f * static_cast<float>(m_rows.size());
                 auto* name = label("Bot info position", .35f);
                 name->setAnchorPoint({0.f, .5f});
                 m_mainLayer->addChildAtPosition(name, Anchor::Center, ccp(-160.f, cornerY));
@@ -196,7 +198,7 @@ namespace ap::ui {
 
                 char const* toggleNames[] = {"Auto reset (live dead end)", "Fastest search (less smooth)"};
                 for (int i = 0; i < 2; ++i) {
-                    float const y = cornerY - 32.f * static_cast<float>(i + 1);
+                    float const y = cornerY - 29.f * static_cast<float>(i + 1);
                     auto* name = label(toggleNames[i], .35f);
                     name->setAnchorPoint({0.f, .5f});
                     m_mainLayer->addChildAtPosition(name, Anchor::Center, ccp(-160.f, y));
@@ -256,6 +258,7 @@ namespace ap::ui {
             // resets the settings and shows the new values
             void onReset(CCObject*) {
                 resetSettingsToDefaults();
+                for (auto* window : s_windows) window->refreshChecks();
                 for (auto& row : m_rows) {
                     row.input->setString(std::to_string(Mod::get()->getSettingValue<int64_t>(row.key)));
                 }
@@ -619,15 +622,28 @@ namespace ap::ui {
             }
 
         protected:
-            enum Check { ShowPath, ShowInfo, SafeMode, Record, Play, SaveOnDeath };
+            enum Check { ShowPath, ShowInfo, SafeMode, TpsBypass, Record, Play, SaveOnDeath };
+            CCMenuItemToggler* m_checks[SaveOnDeath + 1]{};
+
+            void refreshChecks() override {
+                auto const& options = Settings::get();
+                m_checks[ShowPath]->toggle(options.overlay);
+                m_checks[ShowInfo]->toggle(options.showStatus);
+                m_checks[SafeMode]->toggle(options.safeMode);
+                m_checks[TpsBypass]->toggle(Mod::get()->getSettingValue<bool>("tps-bypass"));
+                m_checks[SaveOnDeath]->toggle(options.saveOnDeath);
+            }
 
             // checkbox with its text, in a section
             float addCheck(Check check, char const* text, bool on, CCPoint pos) {
                 auto* toggler = CCMenuItemToggler::createWithStandardSprites(this, menu_selector(MenuPopup::onCheck), .55f);
                 toggler->toggle(on);
                 toggler->setTag(check);
+                m_checks[check] = toggler;
                 m_buttonMenu->addChildAtPosition(toggler, Anchor::Center, pos);
                 auto* name = label(text, .34f);
+                if (check == ShowPath || check == ShowInfo)
+                    name->setScale(std::min(.34f, 70.f / std::max(1.f, name->getContentSize().width)));
                 name->setAnchorPoint({0.f, .5f});
                 m_mainLayer->addChildAtPosition(name, Anchor::Center, pos + ccp(15.f, 0.f));
                 return 15.f + name->getScaledContentSize().width;
@@ -672,7 +688,8 @@ namespace ap::ui {
                     m_mainLayer->addChildAtPosition(line, Anchor::Center, left + ccp(-58.f, y));
                 }
                 addCheck(ShowPath, "Show path", options.overlay, left + ccp(-80.f, 2.f));
-                addCheck(ShowInfo, "Show info", options.showStatus, left + ccp(-80.f, -22.f));
+                addCheck(ShowInfo, "Show info", options.showStatus, left + ccp(14.f, 2.f));
+                addCheck(TpsBypass, "TPS Bypass", Mod::get()->getSettingValue<bool>("tps-bypass"), left + ccp(-80.f, -22.f));
                 addCheck(SafeMode, "Safe mode", options.safeMode, left + ccp(-80.f, -46.f));
                 auto* keys = CCMenuItemSpriteExtra::create(wideButton("Keys", "GJ_button_04.png"), this, menu_selector(MenuPopup::onKeys));
                 m_buttonMenu->addChildAtPosition(keys, Anchor::Center, left + ccp(-47.f, -74.f));
@@ -746,7 +763,7 @@ namespace ap::ui {
                 auto const& macro = SimPlanner::get().macro();
                 if (macro.empty()) return "None yet: run the bot, record your inputs or load one.";
                 int const ticks = macro.toggles.back().step + 1;
-                return fmt::format("{} ticks ({:.1f} s), {} inputs", ticks, ticks / 240.0, macro.inputCount());
+                return fmt::format("{} ticks ({:.1f} s), {} inputs", ticks, ticks / double(macro.tickRate), macro.inputCount());
             }
 
             // toggles an option from its checkbox (the state flips after this callback)
@@ -758,6 +775,11 @@ namespace ap::ui {
                     break;
                 case ShowInfo:
                     Mod::get()->setSettingValue<bool>("show-status", on);
+                    break;
+                case TpsBypass:
+                    Mod::get()->setSettingValue<bool>("tps-bypass", on);
+                    m_info->setText(fmt::format("{} TPS on next level entry.",
+                            on ? Mod::get()->getSettingValue<int64_t>("physics-tps") : 240));
                     break;
                 case SafeMode:
                     Mod::get()->setSettingValue<bool>("safe-mode", on);

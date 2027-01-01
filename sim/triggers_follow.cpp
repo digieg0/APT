@@ -158,7 +158,7 @@ namespace ap::sim {
             TrigState const& T = g.trig;
             x = 0.f;
             y = 0.f;
-            double const backD = static_cast<double>(delay) / 0.004166666666666667 - static_cast<double>(static_cast<float>(T.afU6 - T.afU5) / 1000.f);
+            double const backD = static_cast<double>(delay) / (1.0 / w.tickRate) - static_cast<double>(static_cast<float>(T.afU6 - T.afU5) / 1000.f);
             float const back = static_cast<float>(backD > 0.0 ? backD : 0.0);
             int const steps = static_cast<int>(std::ceil(back));
             if (steps >= T.afN) return false;

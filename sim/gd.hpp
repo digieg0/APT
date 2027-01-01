@@ -5,6 +5,7 @@
 #include "containers.hpp"
 #include "debug.hpp"
 #include "player.hpp"
+#include "button_input.hpp"
 #include "world.hpp"
 #include "timeline.hpp"
 #include "triggers.hpp"
@@ -743,6 +744,7 @@ namespace ap::sim {
     void destroyPlayer(Game& g, Player& p, GObj object);
     void handleButton(Game& g, bool down, int button, bool isPlayer1);
     void resetPlayer(Game& g);
+    // Bits 0/1 are held buttons, bits 2/3 are same-tick down/up pairs before the final held state.
     void stepTick(Game& g, uint8_t buttons);
     void stepTickDt(Game& g, uint8_t buttons, float dt, bool betweenSteps);
     void stepPre(Game& g, float dt, bool betweenSteps);

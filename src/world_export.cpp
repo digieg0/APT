@@ -2,6 +2,7 @@
 // and writes it to levels/ as jsonl for apsim.
 
 #include "world_export.hpp"
+#include "settings.hpp"
 #include "offsets.hpp"
 
 #include <cmath>
@@ -212,6 +213,7 @@ namespace ap {
     //copies everything the sim needs from the loaded level
     sim::World buildWorld(PlayLayer* pl) {
         sim::World w;
+        w.tickRate = Settings::get().tickRate;
         if (!pl) return w;
         w.levelName = pl->m_level ? safeName(std::string(pl->m_level->m_levelName)) : "level";
         w.levelId = pl->m_level ? static_cast<int>(pl->m_level->m_levelID.value()) : 0;
@@ -651,7 +653,7 @@ namespace ap {
                 R"(,"enableImpulseFix":{},"spawnGroup":{},"multiRot":{},"reverseSync":{},"fixRadius":{})"
                 R"(,"fixNegScale":{},"staticRotate":{},"trig":{},"winW":{},"winH":{},"endPortal":{},"kA23":{})"
                 R"(,"kA24":{},"unk322a":{},"testMode":{},"sortGroups":{},"startFlip":{},"startRev":{})"
-                R"(,"areaPar":true,"gdv":{},"startYVel":{},"startSpawnId":{},"startMirror":{},"startFree":{},"p2Spawn":{})"
+                R"(,"areaPar":true,"gdv":{},"tps":{},"startYVel":{},"startSpawnId":{},"startMirror":{},"startFree":{},"p2Spawn":{})"
                 R"(,"mopt":{}}})"
                 "\n",
                 w.levelName, w.levelId, f32(w.length), w.objs.size(), f32(w.groundP1), f32(w.groundShip),
@@ -661,7 +663,7 @@ namespace ap {
                 w.fixGravityBug, w.enableImpulseFix, w.spawnGroup, w.allowMultiRotation, w.reverseSync,
                 w.fixRadiusCollision, w.fixNegativeScale, w.allowStaticRotate, w.hasTriggerData ? 1 : 0, f32(w.winW),
                 f32(w.winH), w.hasEndPortal, w.camClampA, w.camClampB, w.camUnk322a, w.camTestMode, w.sortGroups,
-                w.startFlipped, w.startReverse, w.gdVersion, f32(w.startYVelocity), w.startSpawnGroupId, w.startMirror,
+                w.startFlipped, w.startReverse, w.gdVersion, w.tickRate, f32(w.startYVelocity), w.startSpawnGroupId, w.startMirror,
                 w.startFreeMode, w.p2SpawnGroup,
 #ifdef GEODE_IS_WINDOWS
                 true);

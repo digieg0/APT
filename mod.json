@@ -59,7 +59,7 @@
 		},
 		"key-save-macro": {
 			"name": "Save the macro",
-			"description": "Saves the current macro in GDR format in the mod's save folder (macros/).",
+			"description": "Saves the current macro as GDR JSON, GDR2 and AML v3 in the mod's save folder (macros/).",
 			"type": "keybind",
 			"default": "F6"
 		},
@@ -95,13 +95,27 @@
 			"type": "title",
 			"name": "Search"
 		},
+		"tps-bypass": {
+			"name": "TPS Bypass",
+			"description": "Use Physics TPS instead of 240 TPS. Re-enter the level to apply.",
+			"type": "bool",
+			"default": false
+		},
+		"physics-tps": {
+			"name": "Physics TPS",
+			"description": "Used only with TPS Bypass enabled. Re-enter the level to apply. High rates can slow search and playback.",
+			"type": "int",
+			"default": 240,
+			"min": 240,
+			"max": 50000
+		},
 		"max-cps": {
 			"name": "Max clicks per second",
-			"description": "Minimum gap between two presses. When the search gets stuck on a part that needs faster presses, it halves this gap, then quarters it, until it gets through.",
+			"description": "Two-player levels limit each player separately over every rolling second. In single-player levels this sets the initial gap between presses, which the search can shorten when stuck.",
 			"type": "int",
 			"default": 12,
 			"min": 2,
-			"max": 60,
+			"max": 99999,
 			"control": {
 				"slider": true,
 				"slider-step": 1

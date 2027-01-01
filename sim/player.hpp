@@ -209,6 +209,7 @@ namespace ap::sim {
 
         RingList touchingRings;
         RingList ringRelatedSet;
+        unsigned ringPressCommand = ~0u;
         RingList touchedRings;
         SmallVec<int, 8> jumpPadRelated;
 

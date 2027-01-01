@@ -28,6 +28,8 @@
 #include <Geode/modify/PlayerObject.hpp>
 
 #include <algorithm>
+#include <cstring>
+#include <memory>
 #include "paths.hpp"
 
 using namespace geode::prelude;
@@ -132,7 +134,7 @@ namespace {
                 static int lastBucket = -1;
                 static auto lastDraw = std::chrono::steady_clock::time_point{};
                 int const liveStep = planner.liveStep();
-                int const bucket = liveStep / 240;
+                int const bucket = liveStep / ap::Settings::get().tickRate;
                 unsigned const version = planner.pathVersion();
                 auto const now = std::chrono::steady_clock::now();
                 if ((version != lastVersion || bucket != lastBucket) &&
@@ -140,8 +142,8 @@ namespace {
                     lastVersion = version;
                     lastBucket = bucket;
                     lastDraw = now;
-                    int const from = std::max(0, bucket * 240 - 240);
-                    ap::Overlay::drawPoints(planner.plannedPath(from, from + 3600), from);
+                    int const from = std::max(0, (bucket - 1) * ap::Settings::get().tickRate);
+                    ap::Overlay::drawPoints(planner.plannedPath(from, from + 15 * settings.tickRate), from);
                 }
             } else {
                 ap::Overlay::clearPath();
@@ -199,10 +201,15 @@ namespace {
                     fmt::format("Auto Pathing Tool: no macro to play yet (run the bot first with {} or {})", ap::keyName(ap::Action::Offline), ap::keyName(ap::Action::Live)), NotificationIcon::Warning)->show();
             return;
         }
+        if (macro.tickRate != ap::Settings::get().tickRate) {
+            Notification::create(fmt::format("This macro needs {} TPS. Reopen the level at that rate.", macro.tickRate),
+                                 NotificationIcon::Warning)->show();
+            return;
+        }
         engine.startPlayback(macro);
     }
 
-    // writes the last macro found as a .gdr file in the mod save folder
+    // writes the macro formats in the mod save folder
     void exportMacro() {
         auto* pl = PlayLayer::get();
         auto const& macro = SimPlanner::get().macro();
@@ -212,10 +219,11 @@ namespace {
         }
         std::string levelName = pl->m_level ? std::string(pl->m_level->m_levelName) : "level";
         int levelId = pl->m_level ? static_cast<int>(pl->m_level->m_levelID.value()) : 0;
-        auto result = macro.exportGDR(ap::saveDir() / "macros", levelName, levelId, Mod::get()->getVersion().toVString());
+        auto result = macro.exportFiles(ap::saveDir() / "macros", levelName, levelId, Mod::get()->getVersion().toVString());
         if (result) {
-            ap::Log::printf("macro exported: {}", ap::pathText(result.unwrap()));
-            Notification::create("Auto Pathing Tool: macro exported (mod save folder, macros/)", NotificationIcon::Success)
+            auto const& paths = result.unwrap();
+            ap::Log::printf("macro exported: {}, {}, {}", ap::pathText(paths.json), ap::pathText(paths.gdr2), ap::pathText(paths.aml));
+            Notification::create("Auto Pathing Tool: saved .gdr.json, .gdr2 and .aml in macros/", NotificationIcon::Success)
                     ->show();
         } else {
             Notification::create(fmt::format("Auto Pathing Tool: export failed: {}", result.unwrapErr()), NotificationIcon::Error)->show();
@@ -278,9 +286,57 @@ namespace {
     }
 }
 
+namespace {
+    std::shared_ptr<geode::Patch> s_stepScale;
+
+    void setStepScale(int rate) {
+        if (s_stepScale) {
+            if (s_stepScale->disable().isErr()) {
+                log::error("Could not restore GD physics step scale");
+                return;
+            }
+            s_stepScale.reset();
+        }
+        if (rate <= ap::sim::kDefaultTickRate) return;
+
+        // GD 2.2091 Win64, GJBaseGameLayer::update. The native loop rounds
+        // (seconds * 60 / min(warp, 1)) * 4. Change only the step count,
+        // retaining GD's rounding, per-step commands and final visible frame.
+        auto* code = reinterpret_cast<uint8_t*>(geode::base::get() + 0x3408f5);
+        constexpr uint8_t original[] = {
+            0x0f,0x5a,0xc0, 0x41,0x0f,0x28,0xcf, 0xf2,0x0f,0x5e,0xc8,
+            0xf2,0x0f,0x59,0x0d,0xe8,0x49,0x4f,0x00, 0x0f,0x57,0xc0, 0xf2,0x0f,0x5a,0xc1
+        };
+        if (std::memcmp(code, original, sizeof(original)) != 0) {
+            log::warn("GD step calculation differs, using single physics ticks");
+            return;
+        }
+        std::vector<uint8_t> bytes = {
+            0xf2,0x41,0x0f,0x5a,0xcf, // cvtsd2ss xmm1,xmm15 (seconds * 60)
+            0xf3,0x0f,0x5e,0xc8,      // divss xmm1,xmm0 (warp)
+            0xb8,0,0,0,0,             // mov eax, bits(rate / 60)
+            0x66,0x0f,0x6e,0xc0,      // movd xmm0,eax
+            0xf3,0x0f,0x59,0xc1,      // mulss xmm0,xmm1
+            0x90,0x90,0x90,0x90
+        };
+        float const scale = rate / 60.f;
+        std::memcpy(bytes.data() + 10, &scale, sizeof(scale));
+        auto patch = geode::Patch::create(code, bytes);
+        if (patch && patch->enable().isOk()) s_stepScale = std::move(patch);
+        else log::warn("Cannot batch physics, using single physics ticks");
+    }
+}
+
 class $modify(APPlayLayer, PlayLayer){
 // called once the level is loaded, before the first frame
 void setupHasCompleted(){
+    // Keep the simulator, recordings and game on one clock for the entire level.
+    auto* mod = Mod::get();
+    ap::Settings::get().tickRate = mod->getSettingValue<bool>("tps-bypass")
+        ? std::clamp(static_cast<int>(mod->getSettingValue<int64_t>("physics-tps")),
+                     ap::sim::kDefaultTickRate, ap::sim::kMaxTickRate)
+        : ap::sim::kDefaultTickRate;
+    setStepScale(ap::Settings::get().tickRate);
     PlayLayer::setupHasCompleted();
     Engine::get().attach(this);
     Engine::get().captureFresh(this);
@@ -452,6 +508,7 @@ void updateAttempts() {
 
 // leaving the level: forget everything that points to it before it gets destroyed
 void onQuit() {
+    setStepScale(ap::sim::kDefaultTickRate);
     safeRestoreJumps(this);
     g_safe = SafeState{};
     ap::forgetAreaRandom();
@@ -519,7 +576,7 @@ void stopDashing() {
     if (m_isDashing && dashIconMode(this) && m_iconSprite && modPlays()) {
         if (auto* slot = dashArtOf(this, false)) {
             int const frames = std::max(0, Engine::get().curStep() - slot->step - 1);
-            m_iconSprite->setRotation(slot->sign * (288.f / 0.3f) * (1.f / 240.f) * static_cast<float>(frames));
+            m_iconSprite->setRotation(slot->sign * (288.f / 0.3f) * (1.f / ap::Settings::get().tickRate) * static_cast<float>(frames));
         }
     }
     PlayerObject::stopDashing();
@@ -542,6 +599,7 @@ void spawnCircle() {
 class $modify(APPauseLayer, PauseLayer){
     // going to the editor leaves the level without onQuit, so do the same cleanup here
 void goEdit(){
+    setStepScale(ap::sim::kDefaultTickRate);
     if (auto* pl = PlayLayer::get()) safeRestoreJumps(pl);
     g_safe = SafeState{};
     resumePlayerActions();
@@ -582,6 +640,29 @@ namespace {
 }
 
 class $modify(APBaseGameLayer, GJBaseGameLayer){
+struct Fields {
+    double remaining = 0;
+    double stepSeconds = 0;
+    double firstTime = 0;
+    bool reported = false;
+};
+
+// Keep timer bookkeeping, but supply the exact duration of this batch.
+double getModifiedDelta(float dt) {
+    double const original = GJBaseGameLayer::getModifiedDelta(dt);
+    if (m_fields->stepSeconds <= 0) return original;
+    m_extraDelta = 0;
+    return m_fields->stepSeconds;
+}
+
+void apPhysicsTick(float warp, int rate, int ticks = 1) {
+    m_extraDelta = 0;
+    m_fields->stepSeconds = double(60.f / rate * warp) * ticks / 60.0;
+    GJBaseGameLayer::update(float(ticks) / rate);
+    m_fields->stepSeconds = 0;
+    m_extraDelta = 0;
+}
+
 // not a hook: the original update, timed for FrameScope
 void apGameUpdate(float delta){
     auto const start = std::chrono::steady_clock::now();
@@ -594,7 +675,15 @@ void update(float dt) {
     auto& engine = Engine::get();
     auto* pl = PlayLayer::get();
     if (!pl || this != static_cast<GJBaseGameLayer*>(pl)) return GJBaseGameLayer::update(dt);
-    if (engine.inStep()) return GJBaseGameLayer::update(dt);
+    int const rate = ap::Settings::get().tickRate;
+    auto warp = [pl] {
+        float const w = pl->m_gameState.m_timeWarp;
+        return w > 0 && w < 1 ? w : 1.f;
+    };
+    if (engine.inStep()) {
+        if (rate > ap::sim::kDefaultTickRate && dt > 0) return apPhysicsTick(warp(), rate);
+        return GJBaseGameLayer::update(dt);
+    }
     if (ap::Editor::get().active()) {
         ap::Editor::get().frame(pl, dt);
         return;
@@ -611,6 +700,50 @@ void update(float dt) {
     }
     resumePlayerActions();
     ap::Editor::get().beforeFrame(pl);
+    if (rate > ap::sim::kDefaultTickRate) {
+        auto const start = std::chrono::steady_clock::now();
+        auto& remaining = m_fields->remaining;
+        if (m_resumeTimer > 0) return apGameUpdate(dt);
+        // Keep a short backlog after a slow frame so transient stalls do not
+        // permanently slow the game. Bound it to avoid seconds of input lag
+        // when the selected TPS is more than the machine can sustain.
+        remaining = std::min(remaining + std::max(double(dt), 0.0), 0.25);
+        int const planBudget = planner.liveStepBudget();
+        int const frameBudget = std::max(1, rate / 10);
+        int budget = std::min(planBudget, frameBudget);
+        while (PlayLayer::get() == pl && !pl->m_isPaused) {
+            float const w = warp();
+            double const interval = double(w) / rate;
+            if (remaining < interval) break;
+            if (budget <= 0) {
+                // Waiting for a live plan is intentional; do not replay that
+                // waiting time once the search publishes more inputs.
+                if (planBudget <= frameBudget) remaining = 0;
+                break;
+            }
+            int const ticks = s_stepScale
+                ? static_cast<int>(std::min(double(budget), remaining / interval)) : 1;
+            budget -= ticks;
+            remaining -= ticks * interval;
+            int const before = engine.stepCounter();
+            if (!m_fields->reported && before == 0 && pl->m_player1)
+                m_fields->firstTime = pl->m_player1->m_totalTime;
+            apPhysicsTick(w, rate, ticks);
+            if (PlayLayer::get() != pl) return;
+            if (!m_fields->reported && engine.stepCounter() >= rate && pl->m_player1) {
+                ap::Log::printf("Physics: {} TPS, {} ticks, {:.7f} s of player time (including time warp)",
+                                rate, engine.stepCounter(), pl->m_player1->m_totalTime - m_fields->firstTime);
+                m_fields->reported = true;
+            }
+            if (engine.stepCounter() <= before || pl->m_hasCompletedLevel || planner.frozen()) {
+                remaining = 0;
+                break;
+            }
+        }
+        g_frameGameSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        refreshUi(pl);
+        return;
+    }
     if (planner.phase() == SimPlanner::Phase::Live || engine.playing()) {
         static double s_acc = 0.0;
         static PlayLayer* s_accLayer = nullptr;

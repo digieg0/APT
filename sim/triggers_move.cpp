@@ -1132,7 +1132,7 @@ namespace ap::sim {
                 if (hasAdv) {
                     tl_advSel = 1;
                     // advanced follows take dt in game units (1/240 s), as processAdvancedFollowActions does
-                    advancedFollowStep(g, static_cast<float>(dtSec * 240.0));
+                    advancedFollowStep(g, static_cast<float>(dtSec * g.world->tickRate));
                     tl_advSel = 0;
                     bool anyP = false;
                     for (auto const& I : T->r().M().advs) {
@@ -1166,9 +1166,9 @@ namespace ap::sim {
             } else if (!split) {
                 for (auto const& c : followY) playerFollowStep(g, c, dt);
                 followY.clear();
-                if (hasAdv) advancedFollowStep(g, static_cast<float>(dtSec * 240.0));
+                if (hasAdv) advancedFollowStep(g, static_cast<float>(dtSec * g.world->tickRate));
             } else if (hasAdv && !hasAdvP)
-                advancedFollowStep(g, static_cast<float>(dtSec * 240.0));
+                advancedFollowStep(g, static_cast<float>(dtSec * g.world->tickRate));
         }
 
         // applies the follow commands (one group follows another)
@@ -1277,7 +1277,7 @@ namespace ap::sim {
             tl_dBefore.reset();
             if (split) {
                 for (auto const& c : followY) playerFollowStep(g, c, dt);
-                if (hasAdvP) advancedFollowStep(g, static_cast<float>(dtSec * 240.0));
+                if (hasAdvP) advancedFollowStep(g, static_cast<float>(dtSec * g.world->tickRate));
             }
             pruneDyn(g);
         }
@@ -1529,7 +1529,7 @@ namespace ap::sim {
                 case JOp::ADVP:
                     tl_advSel = 2;
                     tl_advKeys = &jr.advKeys;
-                    advancedFollowStep(g, static_cast<float>(dtSec * 240.0));
+                    advancedFollowStep(g, static_cast<float>(dtSec * g.world->tickRate));
                     tl_advKeys = nullptr;
                     tl_advSel = 0;
                     break;

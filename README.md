@@ -23,6 +23,20 @@ Put aliaky.auto-pathing-tool.geode in
 C:\Program Files (x86)\Steam\steamapps\common\Geometry Dash\geode\mods
 and restart the game. Open a level and press F1 to open the menu.
 
+### Physics TPS
+
+**F1 → TPS Bypass** is off by default. APT uses 240 TPS while it is off and
+keeps your custom rate saved. To use a custom rate, set **F1 → Settings → Physics TPS**
+and enable **TPS Bypass**. Leave and re-enter the level after changing either
+setting. Enter any integer from 240 (default) to 50000, including
+6000. The active rate stays fixed for the level, including manual play,
+recording, search, editing and playback. A higher rate increases CPU and
+memory use. Playback may run slower than real time.
+
+GDR exports store the active rate. For exact input timing, open the level at
+the original rate before importing. Otherwise APT rounds each input to the
+nearest tick at the active rate. Older files without a rate assume 240 TPS.
+
 ### Good to know
 • Don't use other mods that change the physics or the inputs at the same time (TPS bypass, Click Between Frames, speedhack, noclip, other bots).
 

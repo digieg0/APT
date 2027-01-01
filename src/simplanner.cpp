@@ -3,6 +3,8 @@
 #include "simplanner.hpp"
 
 #include "log.hpp"
+#include "button_actions.hpp"
+#include "wave_input.hpp"
 #include "settings.hpp"
 #include "world_export.hpp"
 
@@ -88,19 +90,6 @@ namespace ap {
         return GameManager::sharedState()->getGameVariable("0010");
     }
 
-    // turns one byte per tick (bit 0 player 1, bit 1 player 2) into press and release toggles
-    static void appendToggles(Macro& macro, std::vector<uint8_t> const& inputs) {
-        uint8_t previous = 0;
-        for (size_t i = 0; i < inputs.size(); ++i) {
-            uint8_t const buttons = inputs[i] & 3;
-            if ((buttons ^ previous) & 1)
-                macro.toggles.push_back(Toggle{static_cast<int>(i), (buttons & 1) != 0, false});
-            if ((buttons ^ previous) & 2)
-                macro.toggles.push_back(Toggle{static_cast<int>(i), (buttons & 2) != 0, true});
-            previous = buttons;
-        }
-    }
-
     // returns the single planner
     SimPlanner& SimPlanner::get() {
         static SimPlanner* const p = new SimPlanner();
@@ -129,7 +118,7 @@ namespace ap {
             if (m_editHoldSince != std::chrono::steady_clock::time_point{}) {
                 double const waited =
                         std::chrono::duration<double>(std::chrono::steady_clock::now() - m_editHoldSince).count();
-                if (planLen >= consumed + 240 || m_searchComplete.load() || waited > 10.0)
+                if (planLen >= consumed + Settings::get().tickRate || m_searchComplete.load() || waited > 10.0)
                     m_editHoldSince = {};
                 else
                     return true;
@@ -138,9 +127,9 @@ namespace ap {
                 m_attemptStart != std::chrono::steady_clock::time_point{}) {
                 double const elapsed =
                         std::chrono::duration<double>(std::chrono::steady_clock::now() - m_attemptStart).count();
-                if (elapsed < 30.0 && m_frontierTick.load() < sim::kStartLead) return true;
+                if (elapsed < 30.0 && m_frontierTick.load() < (10 * Settings::get().tickRate)) return true;
                 int const lost = m_lostAt.load();
-                if (lost >= 0 && elapsed < kLostWait && m_frontierTick.load() < lost + 480) return true;
+                if (lost >= 0 && elapsed < kLostWait && m_frontierTick.load() < lost + 2 * Settings::get().tickRate) return true;
             }
             bool const wait = planLen <= consumed + 1 && !m_searchComplete.load();
             if (!wait) {
@@ -230,8 +219,8 @@ namespace ap {
                     static_cast<double>(window.steps) / window.frames,
                     window.steps > 0 ? window.game * 1000.0 / window.steps : 0.0, window.mod * 1000.0 / window.frames,
                     std::max(0.0, (window.wall - window.game - window.mod) * 1000.0 / window.frames),
-                    100.0 * window.steps / (240.0 * window.wall), (planLen - consumed) / 240.0,
-                    (frontier - consumed) / 240.0, m_liveThreads.load());
+                    100.0 * window.steps / (double(Settings::get().tickRate) * window.wall), (planLen - consumed) / double(Settings::get().tickRate),
+                    (frontier - consumed) / double(Settings::get().tickRate), m_liveThreads.load());
             window.lastLog = now;
         }
         auto const lastLog = window.lastLog;
@@ -320,7 +309,7 @@ namespace ap {
         size_t const kfOptGroups = m_world->kfOptGroups.size();
         m_optGroups = m_world->kfOptGroups;
         m_optSync = !m_optGroups.empty();
-        m_world->useModFrames(sim::kModCadence);
+        m_world->useModFrames(m_world->tickRate == sim::kDefaultTickRate ? sim::kModCadence : 1);
         m_world->camUnk322a = false;
         m_world->startLastMaxPortalY = pl->m_gameState.m_maxPortalY;
         m_world->tpRngKnown = true;
@@ -445,7 +434,7 @@ namespace ap {
             m_plan = prefix;
             m_committed = prefix;
             m_executed.clear();
-            for (int i = 0; i < played; ++i) m_executed.push_back(prefix[static_cast<size_t>(i)] & 3);
+            for (int i = 0; i < played; ++i) m_executed.push_back(prefix[static_cast<size_t>(i)]);
             m_real.clear();
         }
         m_consumed = played;
@@ -551,7 +540,7 @@ namespace ap {
         for (int mode = 0; mode < 2; ++mode) {
             sim::Game g = freshGame();
             int guard = 0;
-            while (!g.died && !g.completed && guard++ < 100000 && !m_cancel.load()) sim::stepTick(g, mode == 1);
+            while (!g.died && !g.completed && guard++ < 417 * Settings::get().tickRate && !m_cancel.load()) sim::stepTick(g, mode == 1);
             if (m_cancel.load()) return;
             if (g.died) {
                 sim::GObj killer = g.killerUid ? g.objByUid(g.killerUid) : sim::GObj{};
@@ -594,7 +583,9 @@ namespace ap {
         options.threadInit = lowerThreadPriority;
         options.beamWidth = settings.beamWidth;
         options.maxBeamWidth = std::max(settings.beamWidth * 16, 6000);
+        options.setTickRate(settings.tickRate);
         options.minPressGap = settings.minGapTicks();
+        options.maxCpsPerPlayer = settings.maxCps;
         options.horizonTicks = 0;
         options.timeLimit = settings.timeLimit > 0 ? static_cast<double>(settings.timeLimit) : 0.0;
         ThreadPlan const plan = searchThreads(false);
@@ -606,13 +597,13 @@ namespace ap {
                                         : fmt::format(", the search measures the fastest of {}", choicesText(plan.choices)));
         sim::Game g = freshGame();
         auto progress = [this](int tick, int layer) {
-            setStatus(fmt::format("Auto Pathing Tool: searching... tick {} ({:.1f} s of level), {} states", tick, tick / 240.0, layer));
+            setStatus(fmt::format("Auto Pathing Tool: searching... tick {} ({:.1f} s of level), {} states", tick, tick / double(Settings::get().tickRate), layer));
         };
         if (sim::menuWanted(*m_world)) {
             sim::SearchOptions menuOptions = options;
             menuOptions.menuGoal = true;
             menuOptions.persistChangeCost = 0;
-            menuOptions.horizonTicks = 4800;
+            menuOptions.horizonTicks = 20 * Settings::get().tickRate;
             menuOptions.timeLimit = 30.0;
             sim::SearchResult menuResult = sim::searchPath(g, menuOptions, &m_cancel, progress);
             if (menuResult.menuDone && !m_cancel.load()) {
@@ -825,7 +816,7 @@ namespace ap {
                         std::min<size_t>(m_executed.size(), static_cast<size_t>(std::max(consumed, 0)));
                 size_t firstChanged = executedCount;
                 for (size_t i = 0; i < executedCount && i < inputs.size(); ++i) {
-                    if ((inputs[i] & 3) != m_executed[i]) {
+                    if (inputs[i] != m_executed[i]) {
                         firstChanged = i;
                         break;
                     }
@@ -835,7 +826,7 @@ namespace ap {
                             "live: the published plan changes tick {}, already played (played {}, plan {}{}); new "
                             "attempt, the search goes on.",
                             firstChanged, static_cast<int>(m_executed[firstChanged]),
-                            static_cast<int>(inputs[firstChanged] & 3),
+                            static_cast<int>(inputs[firstChanged]),
                             firstChanged >= m_plan.size() ? ", played without a plan" : "");
                     m_doomed = true;
                     m_abandon = true;
@@ -945,12 +936,12 @@ namespace ap {
                 bool const steady = !isPrev && m_lastDivStep == sample.step - 1 && std::fabs(dy) < 0.01f && std::fabs(dx) > 0.05f && std::fabs(dx) < 3.f && std::fabs(dx - m_lastDivDx) < 0.05f;
                 bool spaced = m_resyncTicks.size() < 4;
                 for (int t : m_resyncTicks)
-                    if (std::abs(t - sample.step) < 240) spaced = false;
+                    if (std::abs(t - sample.step) < Settings::get().tickRate) spaced = false;
                 if (!isPrev) {
                     m_lastDivStep = sample.step;
                     m_lastDivDx = dx;
                 }
-                if (!isPrev && steady && spaced && sample.step >= 240 && !m_mirror.died && !m_mirror.completed &&
+                if (!isPrev && steady && spaced && sample.step >= Settings::get().tickRate && !m_mirror.died && !m_mirror.completed &&
                     !pastPlanEnd && m_phase == Phase::Live && !m_doomed.load()) {
                     m_resyncTicks.push_back(sample.step);
                     sim::Game corrected = m_mirror;
@@ -1031,7 +1022,7 @@ namespace ap {
         menuOptions.starving = nullptr;
         menuOptions.waitFor = nullptr;
         menuOptions.onPrefix = nullptr;
-        menuOptions.horizonTicks = 4800;
+        menuOptions.horizonTicks = 20 * Settings::get().tickRate;
         menuOptions.timeLimit = 30.0;
         sim::SearchResult const menuResult = sim::searchPath(freshGame(), menuOptions, &m_searchCancel, progress);
         if (m_cancel.load()) return false;
@@ -1078,17 +1069,17 @@ namespace ap {
             int const consumed = m_consumed.load();
             int const planLen = m_planLen.load();
             int const lost = m_lostAt.load();
-            if (consumed == 0 && lost >= 0 && searchTick < lost + 480) {
+            if (consumed == 0 && lost >= 0 && searchTick < lost + 2 * Settings::get().tickRate) {
                 return fmt::format(
                         "Auto Pathing Tool: live - waiting at the start: the search (tick {}) must pass tick {}, where "
                         "the last attempt stopped{}",
                         searchTick, lost, layer > 0 ? fmt::format(" ({} states)", layer) : std::string());
             }
-            if (consumed == 0 && planLen == 0 && searchTick < sim::kStartLead) {
+            if (consumed == 0 && planLen == 0 && searchTick < (10 * Settings::get().tickRate)) {
                 return fmt::format(
                         "Auto Pathing Tool: live - waiting at the start: the search looks 10 s ahead first (tick {} / "
                         "{}){}",
-                        searchTick, sim::kStartLead, layer > 0 ? fmt::format(" ({} states)", layer) : std::string());
+                        searchTick, (10 * Settings::get().tickRate), layer > 0 ? fmt::format(" ({} states)", layer) : std::string());
             }
             if (m_doomed.load() || m_giveUpGen.load() == m_generation.load()) {
                 return fmt::format(
@@ -1098,7 +1089,7 @@ namespace ap {
                         planLen, searchTick, layer > 0 ? fmt::format(", {} states", layer) : std::string());
             }
             return fmt::format("Auto Pathing Tool: live - tick {} / plan up to {} (+{:.1f} s), search at tick {}{}",
-                            consumed, planLen, (planLen - consumed) / 240.0, searchTick,
+                            consumed, planLen, (planLen - consumed) / double(Settings::get().tickRate), searchTick,
                             layer > 0 ? fmt::format(" ({} states)", layer) : std::string());
         };
         bool haveResult = false;
@@ -1119,7 +1110,9 @@ namespace ap {
                 sim::SearchOptions options;
                 options.beamWidth = settings.beamWidth * beamMul;
                 options.maxBeamWidth = std::max(options.beamWidth * 16, 6000);
+                options.setTickRate(settings.tickRate);
                 options.minPressGap = settings.minGapTicks();
+                options.maxCpsPerPlayer = settings.maxCps;
                 options.horizonTicks = 0;
                 ThreadPlan const plan = searchThreads(true);
                 options.threads = plan.threads;
@@ -1135,11 +1128,11 @@ namespace ap {
                                                 : fmt::format("; fastest search: the search measures the fastest of {}",
                                                                 choicesText(plan.choices)));
                 }
-                options.commitInterval = 120;
+                options.commitInterval = settings.tickRate / 2;
                 options.playedTicks = &m_consumed;
                 options.starving = &m_starving;
                 options.holding = &m_holding;
-                options.minLead = 480;
+                options.minLead = 2 * settings.tickRate;
                 options.maxLead = 0;
                 options.waitFor = &m_lostAt;
                 int const epoch = m_planEpoch.load();
@@ -1164,6 +1157,7 @@ namespace ap {
                     fixedStart = m_fixedStart;
                 }
                 if (!prefix.empty()) {
+                    options.priorInputs = prefix;
                     options.onPrefix = [this, prefix, epoch](std::vector<uint8_t> const& found) {
                         if (m_planEpoch.load() != epoch) return;
                         std::vector<uint8_t> plan = prefix;
@@ -1222,7 +1216,7 @@ namespace ap {
                     }
                     setStatus(fmt::format(
                             "Auto Pathing Tool: live - dead end at {:.1f} s ({}); new search on the next attempt",
-                            result.inputs.size() / 240.0, result.why));
+                            result.inputs.size() / double(Settings::get().tickRate), result.why));
                 }
                 continue;
             }
@@ -1305,13 +1299,16 @@ namespace ap {
                             result.stats.seconds, result.presses, keyName(Action::Play), keyName(Action::Export)));
                 }
                 if (!result.menuDone && pl && pl->m_level) {
-                    auto saved = m_macro.exportGDR(
+                    auto saved = m_macro.exportFiles(
                             ap::saveDir() / "macros", std::string(pl->m_level->m_levelName),
                             static_cast<int>(pl->m_level->m_levelID.value()), Mod::get()->getVersion().toVString());
-                    if (saved)
-                        Log::printf("macro saved: {}", ap::pathText(saved.unwrap().filename()));
-                    else
+                    if (saved) {
+                        auto const& paths = saved.unwrap();
+                        Log::printf("macro saved: {}, {}, {}", ap::pathText(paths.json.filename()),
+                                    ap::pathText(paths.gdr2.filename()), ap::pathText(paths.aml.filename()));
+                    } else {
                         Log::printf("macro not saved: {}", saved.unwrapErr());
+                    }
                 }
                 if (pl && PlayLayer::get() == pl) Engine::get().startPlayback(m_macro);
             } else {
@@ -1321,7 +1318,7 @@ namespace ap {
                 if (pl) exportForDebug(pl, "offline failure");
                 setStatus(fmt::format(
                         "Auto Pathing Tool: failed ({}) at {:.1f} s of level - {}: play the best, {}: retry",
-                        result.why, result.inputs.size() / 240.0, keyName(Action::Play), keyName(Action::Offline)));
+                        result.why, result.inputs.size() / double(Settings::get().tickRate), keyName(Action::Play), keyName(Action::Offline)));
             }
         }
     }
@@ -1502,7 +1499,7 @@ namespace ap {
         }
         ++m_pathVersion;
         ++m_generation;
-        setStatus(fmt::format("Auto Pathing Tool: live - new attempt (plan up to {:.1f} s)...", planLen / 240.0));
+        setStatus(fmt::format("Auto Pathing Tool: live - new attempt (plan up to {:.1f} s)...", planLen / double(Settings::get().tickRate)));
     }
 
     // saves the real player 1 state of this tick for verifyMirror
@@ -1524,7 +1521,7 @@ namespace ap {
         uint8_t desired = m_lastSent;
         {
             std::lock_guard<std::mutex> lock(m_mx);
-            if (step < static_cast<int>(m_plan.size())) desired = m_plan[static_cast<size_t>(step)] & 3;
+            if (step >= 0 && step < static_cast<int>(m_plan.size())) desired = m_plan[static_cast<size_t>(step)];
             if (step >= 0) {
                 if (m_executed.size() > static_cast<size_t>(step)) m_executed.resize(static_cast<size_t>(step));
                 while (m_executed.size() < static_cast<size_t>(step)) m_executed.push_back(m_lastSent & 3);
@@ -1533,7 +1530,7 @@ namespace ap {
             m_consumed = step + 1;
         }
         if (Settings::get().autoReset && (m_doomed.load() || m_giveUpGen.load() == m_generation.load()) &&
-            step >= m_planLen.load() + 1440 && !m_stuckReset.exchange(true)) {
+            step >= m_planLen.load() + 6 * Settings::get().tickRate && !m_stuckReset.exchange(true)) {
             Log::printf(
                     "live: lost attempt still alive 6 s after the end of its plan (tick {}, plan up to {}); level "
                     "restarted.",
@@ -1544,9 +1541,12 @@ namespace ap {
             });
         }
         bool const flip = flipTwoPlayer();
-        if ((desired ^ m_lastSent) & 1) layer->queueButton(1, (desired & 1) != 0, flip, 0.0);
-        if ((desired ^ m_lastSent) & 2) layer->queueButton(1, (desired & 2) != 0, !flip, 0.0);
-        m_lastSent = desired;
+        auto send = [&](bool down, bool p2) {
+            layer->queueButton(1, down, p2 != flip, 0.0);
+        };
+        emitButtons(m_lastSent, desired, send);
+        reconcileWaveButtons(m_layer, desired, (m_lastSent ^ desired) | (desired >> 2), send);
+        m_lastSent = desired & 3;
     }
 
     // a real death: logged, and the next attempt waits until the search is past it
@@ -1598,7 +1598,9 @@ namespace ap {
         int const count = static_cast<int>(path.size());
         fromTick = std::max(0, fromTick);
         toTick = std::min(toTick, count - 1);
-        for (int i = fromTick; i <= toTick; ++i) out.push_back(path[static_cast<size_t>(i)]);
+        // Keep drawing cost bounded without dropping physics or input samples.
+        int const stride = (Settings::get().tickRate + sim::kDefaultTickRate - 1) / sim::kDefaultTickRate;
+        for (int i = fromTick; i <= toTick; i += stride) out.push_back(path[static_cast<size_t>(i)]);
         return out;
     }
 

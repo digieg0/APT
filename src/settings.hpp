@@ -10,6 +10,7 @@
 namespace ap {
 
     struct Settings {
+        int tickRate = 240; // Locked for the lifetime of the level.
         int maxCps = 12;
         int beamWidth = 150;
         int timeLimit = 0;
@@ -26,8 +27,8 @@ namespace ap {
         static Settings& get();
         void reload();
 
-        // min ticks between two presses, 240 ticks per second
-        int minGapTicks() const { return maxCps > 0 ? std::max(1, 240 / maxCps) : 1; }
+        // min ticks between two presses
+        int minGapTicks() const { return maxCps > 0 ? std::max(1, tickRate / maxCps) : 1; }
     };
 
     inline constexpr char const* kStatusCorners[] = {"Top left", "Top right", "Bottom left", "Bottom right"};

@@ -91,6 +91,7 @@ namespace ap::sim {
         endTick = opt.horizonTicks > 0 ? start.tick + opt.horizonTicks : (1 << 30);
         if (start.world) {
             World const& world = *start.world;
+            findWaveRuns(world);
 
             std::unordered_map<int, float> maxMoveOfGroup;
             for (auto const& o : world.objs)

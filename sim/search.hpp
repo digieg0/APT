@@ -13,10 +13,25 @@
 namespace ap::sim {
 
     struct SearchOptions {
+        // Convert the default time windows before applying per-run overrides.
+        void setTickRate(int rate) {
+            commitInterval = softInterval = rate;
+            commitLag = 10 * rate;
+            minLead = 2 * rate;
+            minLeadLow = rate / 5;
+            leadResume = 5 * rate;
+            stuckKill = 4 * rate;
+            awayKill = rate / 2;
+            escapeKill = rate * 140 / kDefaultTickRate;
+            escapeGrace = rate / 4;
+        }
+
         int beamWidth = 150;
         int maxBeamWidth = 40000;
         int horizonTicks = 0;
         int minPressGap = 8;
+        std::vector<uint8_t> priorInputs; // Fixed prefix when resuming from an edit.
+        int maxCpsPerPlayer = 0; // Two-player levels, sliding one-second window.
         float quantY = 2.f;
         float quantV = 0.5f;
         bool preferFewInputs = true;

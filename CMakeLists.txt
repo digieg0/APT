@@ -11,6 +11,7 @@ add_library(${PROJECT_NAME} SHARED
     src/log.cpp
     src/player_state.cpp
     src/macro.cpp
+    src/aml3.cpp
     src/engine.cpp
     src/editor.cpp
     src/input_recorder.cpp
@@ -85,4 +86,15 @@ set(SKIP_BUILDING_CODEGEN OFF)
 
 add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
+CPMAddPackage("gh:maxnut/GDReplayFormat#a55d2bf7db6302499d5c26e7e228eefd6a8636dd")
+target_link_libraries(${PROJECT_NAME} libGDR)
+
 setup_geode_mod(${PROJECT_NAME})
+
+if (WIN32)
+    # Some MSVC builds link successfully but discard the Geode registrations.
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} "-DMOD_DLL=$<TARGET_FILE:${PROJECT_NAME}>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-hooks.cmake"
+        VERBATIM)
+endif()

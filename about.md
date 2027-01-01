@@ -35,8 +35,8 @@ messages in game always show the keys you chose.
 
 - **F5 - Play the macro.** Plays the current macro from the start (the last path found, edited, recorded or loaded).
 
-- **F6 - Save the macro.** Saves it as a GDR file in `macros/`. A level can have as many
-  macros as you want: a new save never replaces an older one.
+- **F6 - Save the macro.** Saves `.gdr.json`, `.gdr2`, and AML v3 (`.aml`) files with the same base name in
+  `macros/`. A new save never replaces an older one.
 
 - **F7 - Record the game (bug reports).** Writes the exact player state tick by tick in `recordings/` and the level in
   `levels/`. Attach these files to a bug report.

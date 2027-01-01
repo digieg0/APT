@@ -18,6 +18,8 @@ namespace ap::sim {
 
     inline constexpr int kModCadence = 4;
     inline constexpr int kStartLead = 2400;
+    inline constexpr int kDefaultTickRate = 240;
+    inline constexpr int kMaxTickRate = 50000;
 
     enum ObjType : int {
         Solid = 0,
@@ -529,6 +531,14 @@ namespace ap::sim {
 
     struct World {
         WorldSerial serial;
+
+        // Physics steps per second. Set before starting a simulation and do not
+        // change while Game instances using this World are alive.
+        int tickRate = kDefaultTickRate;
+
+        float physicsStep() const {
+            return 60.f / static_cast<float>(std::clamp(tickRate, kDefaultTickRate, kMaxTickRate));
+        }
 
         std::string levelName;
         int levelId = 0;

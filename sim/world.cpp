@@ -621,6 +621,7 @@ namespace ap::sim {
                 world.camClampA = json.boolOr("kA23");
                 world.camClampB = json.boolOr("kA24");
                 world.camUnk322a = json.boolOr("unk322a");
+                world.tickRate = std::clamp(json.intOr("tps", kDefaultTickRate), kDefaultTickRate, kMaxTickRate);
                 world.gdVersion = json.intOr("gdv", 22081);
                 world.startYVelocity = static_cast<float>(json.numOr("startYVel"));
                 world.startSpawnGroupId = json.intOr("startSpawnId");

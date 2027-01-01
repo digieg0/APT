@@ -2,6 +2,7 @@
 
 #include "editor.hpp"
 
+#include "button_actions.hpp"
 #include "settings.hpp"
 #include "simplanner.hpp"
 
@@ -29,11 +30,13 @@ namespace ap {
                 if (inputs.size() < static_cast<size_t>(toggle.step))
                     inputs.resize(static_cast<size_t>(toggle.step), buttons);
                 uint8_t const bit = toggle.p2 ? 2 : 1;
+                size_t const tick = static_cast<size_t>(toggle.step);
+                if (inputs.size() == tick) inputs.push_back(buttons);
+                uint8_t const before = tick ? inputs[tick - 1] & 3 : 0;
+                uint8_t taps = inputs[tick] & 12;
+                if (!toggle.down && (buttons & bit) && !(before & bit)) taps |= bit << 2;
                 buttons = toggle.down ? (buttons | bit) : (buttons & ~bit);
-                if (inputs.size() == static_cast<size_t>(toggle.step))
-                    inputs.push_back(buttons);
-                else
-                    inputs[static_cast<size_t>(toggle.step)] = buttons;
+                inputs[tick] = buttons | taps;
             }
             return inputs;
         }
@@ -41,15 +44,7 @@ namespace ap {
         // macro toggles of per tick inputs
         Macro macroOf(std::vector<uint8_t> const& inputs) {
             Macro macro;
-            uint8_t previous = 0;
-            for (size_t i = 0; i < inputs.size(); ++i) {
-                uint8_t const buttons = inputs[i] & 3;
-                if ((buttons ^ previous) & 1)
-                    macro.toggles.push_back(Toggle{static_cast<int>(i), (buttons & 1) != 0, false});
-                if ((buttons ^ previous) & 2)
-                    macro.toggles.push_back(Toggle{static_cast<int>(i), (buttons & 2) != 0, true});
-                previous = buttons;
-            }
+            appendToggles(macro, inputs);
             return macro;
         }
 
@@ -148,7 +143,7 @@ namespace ap {
     // input of a tick, past the end the buttons stay as they were
     uint8_t Editor::inputAt(int tick) const {
         if (tick >= 0 && static_cast<size_t>(tick) < m_inputs.size()) return m_inputs[static_cast<size_t>(tick)];
-        return m_inputs.empty() ? 0 : m_inputs.back();
+        return m_inputs.empty() ? 0 : (m_inputs.back() & 3);
     }
 
     // stops the level where the bot is and takes its inputs
@@ -200,7 +195,7 @@ namespace ap {
             return;
         }
         std::vector<uint8_t> prefix(m_inputs.begin(), m_inputs.begin() + std::min<long>(m_cursor, static_cast<long>(m_inputs.size())));
-        prefix.resize(static_cast<size_t>(m_cursor), inputAt(m_cursor - 1));
+        prefix.resize(static_cast<size_t>(m_cursor), inputAt(m_cursor - 1) & 3);
 
         auto& engine = Engine::get();
         engine.endEdit();
@@ -328,11 +323,12 @@ namespace ap {
     void Editor::injectInput(GJBaseGameLayer* layer, int step) {
         if (!m_active || !m_layer || layer != static_cast<GJBaseGameLayer*>(m_layer)) return;
         layer->m_queuedButtons.clear();
-        uint8_t const desired = inputAt(step) & 3;
+        uint8_t const desired = inputAt(step);
         bool const flip = playersSwapped(m_layer);
-        if ((desired ^ m_lastSent) & 1) layer->queueButton(1, (desired & 1) != 0, flip, 0.0);
-        if ((desired ^ m_lastSent) & 2) layer->queueButton(1, (desired & 2) != 0, !flip, 0.0);
-        m_lastSent = desired;
+        emitButtons(m_lastSent, desired, [&](bool down, bool p2) {
+            layer->queueButton(1, down, p2 != flip, 0.0);
+        });
+        m_lastSent = desired & 3;
     }
 
     // jump presses the game queued (whatever the jump is bound to), read and emptied every frame
@@ -437,7 +433,7 @@ namespace ap {
     // tick, time, jump state, and the presses around the cursor (2 s each side)
     void Editor::updateHud() {
         if (!m_hud || !m_layer) return;
-        double const seconds = m_cursor / 240.0;
+        double const seconds = m_cursor / double(Settings::get().tickRate);
         float const length = std::max(1.f, m_layer->m_levelLength);
         float const x = m_layer->m_player1 ? m_layer->m_player1->getPositionX() : 0.f;
         int const percent = std::clamp(static_cast<int>(x / length * 100.f), 0, 100);
@@ -466,7 +462,7 @@ namespace ap {
                    (right - left) * static_cast<float>(tick - (m_cursor - kSpan)) / static_cast<float>(2 * kSpan);
         };
         for (int tick = std::max(0, m_cursor - kSpan); tick < m_cursor + kSpan; ++tick) {
-            if (!(inputAt(tick) & 1)) continue;
+            if (!(inputAt(tick) & 5)) continue;
             bool const edited = m_firstEdit >= 0 && tick >= m_firstEdit && tick < m_cursor;
             float const px = xOf(tick);
             m_timeline->drawSegment({px, y - 5.f}, {px, y + 5.f}, .6f, edited ? ccc4f(1.f, .68f, .2f, 1.f) : ccc4f(1.f, .85f, .3f, .8f));
